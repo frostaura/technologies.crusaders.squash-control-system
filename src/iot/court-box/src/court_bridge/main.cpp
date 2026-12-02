@@ -77,18 +77,22 @@
 // lib/bridgelogic. This file owns the socket, the flash store and the Mega
 // link, and wires the answers to them.
 
+// The ESP core declares setup() and loop() in Arduino.h (with C linkage); the
+// Pi's composition root declares them itself (src/court_pi/main.cpp).
+#ifdef ARDUINO
 #include <Arduino.h>
-#include <ESP8266HTTPClient.h>
-#include <ESP8266WiFi.h>
+#endif
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-#include "EspLifeline.h"
-#include "arduino_hal/ArduinoClock.h"
-#include "arduino_hal/LittleFsStore.h"
-#include "arduino_hal/SerialTransport.h"
+// Every call this file makes to the board it runs on — the ESP8266 beside the
+// Mega, or the Raspberry Pi 5 that replaces both chips — goes through this one
+// seam. See BridgePlatform.h.
+#include "BridgePlatform.h"
 #include "bridgelogic/AuthPolicy.h"
 #include "bridgelogic/BootId.h"
 #include "bridgelogic/CallBudget.h"
@@ -142,6 +146,7 @@
 // The build fails rather than producing an image with a blank in it — an image
 // that joins an empty SSID, or posts to an empty base URL with an empty bearer
 // key, looks identical to a working one until it is screwed to a wall.
+#ifndef TARGET_COURT_PI
 #if !__has_include("common/secrets.h")
 #error                                                                                                       \
     "src/iot/court-box/src/common/secrets.h is missing — copy secrets.h.example to secrets.h and fill in WIFI_SSID, WIFI_PASSWORD, API_BASE_URL and DEVICE_API_KEY"
@@ -171,6 +176,27 @@ static_assert(sizeof(DEVICE_API_KEY) > 1U,
 static_assert(sizeof(DEVICE_API_KEY) - 1U <= devapi::kMaxApiKeyLen,
               "DEVICE_API_KEY is longer than devapi::kMaxApiKeyLen — a truncated key is a 401 that "
               "reads exactly like the wrong key");
+
+// The four compiled values, handed to the seam as the first-boot defaults. The Pi
+// reads its four from the environment instead (src/court_pi/PiBridgePlatform.cpp).
+namespace bridgeplat {
+const char* firstBootSsid() {
+  return WIFI_SSID;
+}
+
+const char* firstBootPassword() {
+  return WIFI_PASSWORD;
+}
+
+const char* firstBootBaseUrl() {
+  return API_BASE_URL;
+}
+
+const char* firstBootApiKey() {
+  return DEVICE_API_KEY;
+}
+} // namespace bridgeplat
+#endif // TARGET_COURT_PI
 
 namespace {
 
@@ -211,8 +237,8 @@ static_assert(HEARTBEAT_INTERVAL_MS == kHeartbeatMs,
 
 uint32_t gHeartbeatMs = kHeartbeatMs;
 
-arduino_hal::ArduinoClock gClock;
-arduino_hal::SerialTransport gMega(Serial);
+hal::IClock& gClock = bridgeplat::clock();
+hal::ITransport& gMega = bridgeplat::megaLink();
 
 /// The ONLY thing this box persists: the event queue's sequence high-water
 /// mark. Everything else that used to live in flash — the device id, the device
@@ -225,7 +251,7 @@ arduino_hal::SerialTransport gMega(Serial);
 /// high-water silently discarded as a duplicate — which, under charge-at-
 /// booking, is the no-show sweep refunding-and-penalising members who played.
 /// One record, one write per 64 events. See lib/eventq.
-arduino_hal::LittleFsStore gStore;
+hal::IStore& gStore = bridgeplat::store();
 
 proto::Decoder gUplink(proto::Link::Uplink);
 tb::Uptime64 gUptime;
@@ -329,7 +355,7 @@ bridgelogic::OnlineGrants gOnlineGrants;
 /// purchase being wrongly deduplicated, not a security property.
 class HardwareEntropy final : public devapi::IEntropySource {
 public:
-  uint8_t nextByte() override { return static_cast<uint8_t>(RANDOM_REG32 & 0xFFU); }
+  uint8_t nextByte() override { return static_cast<uint8_t>(bridgeplat::hardwareRandom() & 0xFFU); }
 };
 
 HardwareEntropy gRequestEntropy;
@@ -434,6 +460,16 @@ bridgelogic::MegaTx gTx;
 /// half's clock, and the continuous reconcile it drives (§4).
 bridgelogic::Snapshot gSnapshot;
 bridgelogic::Reconciler gReconciler;
+
+/// A reconcile whose `!WANT` could not be queued (bridge 3.1.1). onMegaBoot sends
+/// the Mega its settings BEFORE any relay frame — the drive level must be right
+/// before a relay is driven — and those `!CFG`s can take every acknowledged-
+/// command slot MegaTx has. The `!WANT` behind them was refused, the reconciler
+/// had already counted the attempt, and a court the snapshot owed stayed dark
+/// for the 60 s relight pace plus a heartbeat, where device-api.md §4 promises
+/// "within seconds of `!BOOT`". Now it is owed, and goes as soon as a slot frees
+/// (the `!CFG` acknowledgements, well under a second).
+bool gWantOwed = false;
 
 /// The Mega's settings as the last answer had them (hardware first), and the
 /// names that answer could not be read, for the next heartbeat's `drift`.
@@ -601,8 +637,7 @@ constexpr size_t kHeartbeatRequestCap = devlink::kHeartbeatBodyCap;
 // --- bridge 3.1.0: the lifeline (device-api.md §4, §6-§8) --------------------------
 
 /// The flash: LittleFS records.
-arduino_hal::LittleFsFiles gFiles;
-arduino_hal::RtcEpoch gEpoch;
+bridgelogic::IFiles& gFiles = bridgeplat::files();
 
 /// The device keys and the network set.
 bridgelogic::BridgeKeys gKeys;
@@ -695,7 +730,7 @@ void flushMega(uint32_t budgetMs) {
   const uint32_t start = gClock.nowMs();
   while (gTx.queued() > 0U && tb::since(gClock.nowMs(), start) < budgetMs) {
     gTx.pump(gMega, gClock.nowMs());
-    yield();
+    bridgeplat::yieldBriefly();
   }
 }
 
@@ -998,7 +1033,7 @@ __attribute__((noinline)) bool coverScanForPress(uint32_t nowMs) {
 /// afterwards can assume both are filled.
 void setupIdentity() {
   uint8_t mac[6] = {0U, 0U, 0U, 0U, 0U, 0U};
-  WiFi.macAddress(mac);
+  bridgeplat::macAddress(mac);
   static_cast<void>(dc::hex::encodeLower(mac, sizeof(mac), gMacHex, sizeof(gMacHex)));
 }
 
@@ -1370,8 +1405,10 @@ void reconcileNow(uint32_t nowMs, bool force) {
     return;
   }
   if (!sendToMega(proto::Frame::want(0U, want))) {
+    gWantOwed = true;
     return;
   }
+  gWantOwed = false;
   for (uint8_t i = 0U; i < bridgelogic::kSnapshotRelays; ++i) {
     if (want[i] == proto::kNoOpinion) {
       continue;
@@ -1841,73 +1878,13 @@ __attribute__((noinline)) void pumpMegaLink(uint32_t nowMs) {
 /// caller's buffer, and one whose `Content-Length` is at or past the buffer is
 /// refused before a byte is read — EMPTY, NOT HALF. A response cut mid-object
 /// is a body whose readers see whichever fields landed inside the buffer.
-/// Reads from `stream` into `out` until `want` bytes, the server closes, or
-/// the call's whole budget runs out (BR-11). Returns the bytes read.
-size_t readUpTo(WiFiClient* stream, char* out, size_t want, const bridgelogic::CallBudget& budget) {
-  size_t got = 0U;
-  while (stream != nullptr && got < want && !budget.expired(gClock.nowMs())) {
-    const int avail = stream->available();
-    if (avail <= 0) {
-      if (!stream->connected()) {
-        break;
-      }
-      delay(1);
-      continue;
-    }
-    const size_t room = want - got;
-    const int n = stream->read(reinterpret_cast<uint8_t*>(out) + got,
-                               static_cast<size_t>(avail) < room ? static_cast<size_t>(avail) : room);
-    if (n > 0) {
-      got += static_cast<size_t>(n);
-    }
-  }
-  return got;
-}
-
-/// The body's length in `out`, or 0 — EMPTY, NOT HALF — when its declared
-/// length is at or past the buffer, it was cut short, or an undeclared body
-/// is longer than the buffer.
-size_t readBody(WiFiClient* stream, int declared, char* out, size_t outCap,
-                const bridgelogic::CallBudget& budget) {
-  if (declared >= 0 && static_cast<size_t>(declared) >= outCap) {
-    return 0U;
-  }
-  const size_t want = declared < 0 ? outCap - 1U : static_cast<size_t>(declared);
-  const size_t got = readUpTo(stream, out, want, budget);
-  if (declared >= 0 && got != static_cast<size_t>(declared)) {
-    return 0U; // cut short: nothing, never half
-  }
-  if (declared < 0 && stream != nullptr && stream->available() > 0) {
-    return 0U; // undeclared and longer than the buffer
-  }
-  return got;
-}
-
-/// One POST inside `budget` (BR-11): the client's per-phase timeout is half of
-/// what is left, so the connect and the status line together end by the
-/// deadline, and the body read stops at it.
+/// One POST inside `budget` (BR-11), through the board's own client. The
+/// body-reading rule — EMPTY, NOT HALF — is the seam's contract; see
+/// BridgePlatform.h.
 int postOnce(const char* url, const char* body, char* out, size_t outCap, bool readRefusal,
              const bridgelogic::CallBudget& budget) {
-  WiFiClient client;
-  HTTPClient http;
-  if (!http.begin(client, url)) {
-    return 0;
-  }
-  http.useHTTP10(true);
-  http.setReuse(false);
-  http.setTimeout(budget.phaseTimeoutMs(gClock.nowMs()));
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader(devapi::kHeaderAuthorization, gKeys.header());
-  const int status = http.POST(reinterpret_cast<const uint8_t*>(body), strlen(body));
-  const bool hasOut = status > 0 && out != nullptr && outCap > 0U;
-  if (hasOut) {
-    out[0] = '\0';
-  }
-  if (hasOut && (readRefusal || (status >= 200 && status < 300))) {
-    out[readBody(http.getStreamPtr(), http.getSize(), out, outCap, budget)] = '\0';
-  }
-  http.end();
-  return status;
+  const bridgeplat::PostCall call = {url, gKeys.header(), body, out, outCap, readRefusal};
+  return bridgeplat::post(call, budget);
 }
 
 /// What one settled call teaches the fault log. Classified rather than lumped:
@@ -2272,7 +2249,7 @@ void drainFaults(uint32_t nowMs) {
 }
 
 void pumpWifiLink(uint32_t nowMs) {
-  const bool up = WiFi.status() == WL_CONNECTED;
+  const bool up = bridgeplat::networkUp();
   if (up == gWifiUp) {
     return;
   }
@@ -2428,29 +2405,6 @@ void applyRestore(const char* body, size_t len, uint32_t nowMs) {
   }
 }
 
-/// The ESP8266's own reset reason as the `diag.reset` word (device-api.md §13).
-const char* bridgeResetWord() {
-  const rst_info* info = ESP.getResetInfoPtr();
-  switch (info != nullptr ? info->reason : 0U) {
-  case REASON_DEFAULT_RST:
-    return "power_on";
-  case REASON_WDT_RST:
-    return "hw_wdt";
-  case REASON_EXCEPTION_RST:
-    return "exception";
-  case REASON_SOFT_WDT_RST:
-    return "soft_wdt";
-  case REASON_SOFT_RESTART:
-    return "software";
-  case REASON_DEEP_SLEEP_AWAKE:
-    return "deep_sleep";
-  case REASON_EXT_SYS_RST:
-    return "external";
-  default:
-    return "unknown";
-  }
-}
-
 /// The v3 fields of this beat (device-api.md §2): caps, versions, the layout
 /// the Mega acknowledged, what was re-lit, the Mega's own report.
 void fillHeartbeatV3(devlink::HeartbeatV3& v3) {
@@ -2478,19 +2432,9 @@ void fillHeartbeatV3(devlink::HeartbeatV3& v3) {
 
 /// The bridge's own health (§13): reset cause, heap, stack and flash.
 void fillDiag(devlink::DiagReport& diag) {
-  diag.reset = bridgeResetWord();
-  const rst_info* resetInfo = ESP.getResetInfoPtr();
-  if (resetInfo != nullptr && resetInfo->reason == REASON_EXCEPTION_RST) {
-    diag.exc = resetInfo->exccause;
-    diag.epc1 = resetInfo->epc1;
-  }
-  diag.heap = ESP.getFreeHeap();
+  bridgeplat::fillDiag(diag);
   gHeapMin = diag.heap < gHeapMin ? diag.heap : gHeapMin;
   diag.heapMin = gHeapMin;
-  diag.block = ESP.getMaxFreeBlockSize();
-  diag.stackMin = ESP.getFreeContStack();
-  diag.sketchFree = ESP.getFreeSketchSpace();
-  diag.flashMb = ESP.getFlashChipRealSize() / (1024UL * 1024UL);
 }
 
 /// The operator settings an accepted beat carries, before anything that consumes them.
@@ -2683,7 +2627,7 @@ void pumpHeartbeat(uint32_t nowMs) {
   if (whole) {
     // Kept whole for a boot with the server down (device-api.md §4), written
     // at the top of a later pass.
-    gBody.accepted(gSnapshot, gEpoch.now(settledAt), settledAt);
+    gBody.accepted(gSnapshot, bridgeplat::epochNow(settledAt), settledAt);
     settleProvisional(settledAt);
   }
 
@@ -2733,6 +2677,9 @@ __attribute__((noinline)) void pumpMegaV3(uint32_t nowMs) {
     sendIdle(nowMs, true);
   }
   gTx.pump(gMega, nowMs);
+  if (gWantOwed && gTx.pendingCount() < bridgelogic::MegaTx::kPendingSlots) {
+    reconcileNow(nowMs, true);
+  }
   bridgelogic::UnackedFrame lost;
   while (gTx.takeUnacked(lost)) {
     gFaults.note(bridgelogic::Fault::MegaUnacked, nowMs);
@@ -2778,8 +2725,7 @@ void adoptLifeline(const char* response, size_t responseLen, uint32_t nowMs) {
       if (strcmp(before, gNet.ssid(0U)) != 0) {
         // A new first profile: join it now. The previous one is still listed,
         // so a wrong password costs one supervisor step, never the box.
-        WiFi.disconnect();
-        WiFi.begin(gNet.ssid(0U), gNet.psk(0U));
+        bridgeplat::joinNetwork(gNet.ssid(0U), gNet.psk(0U));
       }
     } else if (net.reason != devnet::Refusal::NotNewer) {
       gDrift.add("net");
@@ -2826,7 +2772,7 @@ void restoreFromFlash(bool epochCarried, uint32_t nowMs) {
   const bool warm = gRestoreKind == bridgelogic::RestoreKind::Warm;
   // Warm: aged exactly by the epoch the reset did not interrupt. Cold: as of
   // now, and trusted only for the window.
-  const uint64_t epochNow = gEpoch.now(nowMs);
+  const uint64_t epochNow = bridgeplat::epochNow(nowMs);
   const uint64_t age = warm && epochNow > meta.epochMs ? epochNow - meta.epochMs : 0U;
   const uint32_t anchor = nowMs - static_cast<uint32_t>(age > 0x7FFFFFFFULL ? 0x7FFFFFFFULL : age);
   adoptOperatorSettings(gHeartbeatBody, len);
@@ -2873,12 +2819,11 @@ void persistEvents() {
 /// The link supervisor and the stall watchdog (device-api.md §8, HW-8), and an
 /// unproven base URL's fallback.
 void superviseLink(uint32_t nowMs) {
-  const bool up = WiFi.status() == WL_CONNECTED;
+  const bool up = bridgeplat::networkUp();
   switch (gSupervisor.tick(nowMs, up)) {
   case devnet::Action::ReconnectNextProfile: {
     const uint8_t next = gNet.advanceProfile();
-    WiFi.disconnect();
-    WiFi.begin(gNet.ssid(next), gNet.psk(next));
+    bridgeplat::joinNetwork(gNet.ssid(next), gNet.psk(next));
     break;
   }
   case devnet::Action::Restart:
@@ -2902,14 +2847,14 @@ void superviseLink(uint32_t nowMs) {
   if (gRestartWanted && bridgeIdle(nowMs)) {
     // Safe: the Mega holds its relays, and every record is in flash.
     flushMega(300UL);
-    ESP.restart();
+    bridgeplat::restart();
   }
 }
 
 /// Everything the lifeline does from the TOP of loop(), where a flash write is
 /// shallowest (ESPR-1).
 void pumpLifeline(uint32_t nowMs) {
-  static_cast<void>(gEpoch.tick(nowMs));
+  static_cast<void>(bridgeplat::epochTick(nowMs));
   if (gBody.due()) {
     gBody.flush(gHeartbeatBody, strlen(gHeartbeatBody), nowMs);
   }
@@ -2923,25 +2868,22 @@ void setup() {
   // A large receive ring, because this loop blocks on HTTP and the UART fills the
   // ring meanwhile — see kMegaRxBufferBytes. The Mega, which never blocks, opens
   // its own link with the core default.
-  gMega.begin(kMegaRxBufferBytes);
-  static_cast<void>(gStore.begin());
-  arduino_hal::LittleFsFiles::prepare();
+  bridgeplat::beginMegaLink(kMegaRxBufferBytes);
+  static_cast<void>(bridgeplat::beginStorage());
 
   // The compiled WiFi, base URL and key are only the first-boot defaults: the
   // persisted network set and key ring win (device-api.md §6, §8).
-  gKeys.begin(DEVICE_API_KEY, &gFiles);
-  gNet.begin(WIFI_SSID, WIFI_PASSWORD, API_BASE_URL, &gFiles);
-  // persistent(false) keeps the core from writing a second, invisible copy of
-  // the credential in its own flash record. DHCP: no WiFi.config(), no static
-  // address — see the header.
-  WiFi.persistent(false);
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(gNet.ssid(0U), gNet.psk(0U));
+  gKeys.begin(bridgeplat::firstBootApiKey(), &gFiles);
+  gNet.begin(bridgeplat::firstBootSsid(), bridgeplat::firstBootPassword(), bridgeplat::firstBootBaseUrl(),
+             &gFiles);
+  // DHCP: no static address — see the header.
+  bridgeplat::startNetwork(gNet.ssid(0U), gNet.psk(0U));
 
   setupIdentity();
 
-  // After WiFi.begin(), because RANDOM_REG32 is fed by RF noise. See gBootId.
-  gBootId = bridgelogic::bootIdFrom(RANDOM_REG32);
+  // After the network starts, because the ESP's RANDOM_REG32 is fed by RF noise.
+  // See gBootId.
+  gBootId = bridgelogic::bootIdFrom(bridgeplat::hardwareRandom());
 
   const uint32_t now = gClock.nowMs();
   gUptime.seed(now);
@@ -2960,9 +2902,7 @@ void setup() {
 
   // What survived the reset (device-api.md §4): the epoch decides warm or
   // cold, the carried events go first, the last answer comes back.
-  const rst_info* reset = ESP.getResetInfoPtr();
-  const bool powerOn = reset == nullptr || reset->reason == REASON_DEFAULT_RST;
-  const bool warm = gEpoch.begin(powerOn, now);
+  const bool warm = bridgeplat::epochBegin(bridgeplat::powerOnReset(), now);
   gBody.begin(&gFiles);
   gCarried.begin(&gFiles);
   restoreFromFlash(warm, now);

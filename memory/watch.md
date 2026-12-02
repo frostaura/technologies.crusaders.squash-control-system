@@ -46,6 +46,11 @@ compose files, `gh workflow list`, Docker Hub); item 6 on 2026-09-29; the rest c
    context, **no Redux Toolkit**, unwaivered — **Owner: Dean** (a parent stack call held at division level); adopt or record a rationale.
 7. **No architecture document exists for the backend.** The specs cover features and the iot READMEs the hardware;
    nothing describes the API's own shape but `Program.cs` and `Endpoints/` (no `docs/architecture/` at `7893321d`).
+8a. **The Pi 5 migration (2026-12-02) left three things undone.** The founder-facing pair
+   (`docs/system-blueprint.html`, `docs/court-lights-flows.html`) still draws the Mega + ESP8266 box and must be
+   regenerated together; the bench check of `court_pi` on real RP1 silicon (relays, buttons, LCD, scanner, watchdog
+   reboot) is not done; and no court-box image is published, so the Pi builds its own
+   ([`decisions-court-pi.md`](decisions-court-pi.md)).
 8. **Product files owe corrections** (a memory pass may not edit docs or code; owed by the next product change).
    - **Deleted images described as live.** `docs/runbooks/redeploy-and-rollback.md` §3, `docs/specs/deployment.md`
      and `docs/go-live-checklist.md` say a stack naming `crusaders-mainframe-*` "keeps redeploying the last pre-rename

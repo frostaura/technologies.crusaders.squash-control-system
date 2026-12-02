@@ -9,7 +9,7 @@ libraries, and nothing else.
 |---|---|
 | [`tools/`](tools/) | Project-neutral firmware tooling: the Arduino IDE exporter (`--project`, or every project), the iCloud duplicate sweep, and `membercode_vectors.py` — the reference implementation of the member code that generates `src/contracts/device-protocol/membercode/`. Nothing here knows about one board. |
 | [`shared/`](shared/) | The libraries every Crusaders device needs and no device owns: rollover-safe time, the HAL ports and their fakes, hex and the SHA-256/HMAC/base64url primitives, the firmware-version string, the device API client, the event queue, the roster cache, `memcode` — the single rotating member code's token, step clock, key ring, replay ring and offline verifier — and `devlink` — the heartbeat body, the event-upload body, the roster push, the member-code sync and the API circuit breaker. Builds for **no board at all**; its `platformio.ini` carries host test environments only. |
-| [`court-box/`](court-box/) | The **court light box**: WeMos Mega 2560 + onboard ESP8266, four court-light relays, an LCD, a button panel and a QR scanner — plus the native simulator and the generated Arduino IDE sketches that are the flashing route. Everything here is true of *this* hardware. Start at [`court-box/README.md`](court-box/README.md). |
+| [`court-box/`](court-box/) | The **court light box**: four court-light relays, an LCD, a button panel and a QR scanner. It runs on a **Raspberry Pi 5** (`court_pi`: both halves as one Linux process, its drivers in `lib/pi_hal`, shipped as a Docker image) and on the original **WeMos Mega 2560 + onboard ESP8266** (generated Arduino IDE sketches) — plus the native simulator. Everything here is true of *this* hardware. Start at [`court-box/README.md`](court-box/README.md). |
 | [`door-gate/`](door-gate/) | The **door gate**: one ESP32 per door, a QR scanner on `Serial2`, one relay on the lock and one LED — plus its own native simulator and the generated Arduino IDE sketch that is its flashing route. Pull-only, online-first with a roster fallback, and a lock asserted LOCKED before its pin is ever an output. Start at [`door-gate/README.md`](door-gate/README.md). |
 
 **Both board projects have a native simulator**, and the two exist for the same
@@ -67,7 +67,8 @@ venv, and every `make` target below drives whichever projects it needs.
 make test-iot        # every project's Unity suite on the host — no board needed
 make test-iot-asan   # the same suites under ASAN + UBSAN
 make lint-iot        # clang-format, strict compile, purity + rollover gates — ALL projects
-make build-iot       # compile every target board plus the native simulator
+make build-iot       # compile every target board, the Raspberry Pi 5 box and the native simulator
+make test-pi-arm64   # the Pi 5 box and its drivers cross-built for arm64, run under qemu
 make complexity      # cyclomatic complexity, all three languages
 make corpus-check    # regenerate the corpus-baked headers, fail if stale
 make arduino-export  # regenerate EVERY project's arduino/ from the sources
@@ -106,8 +107,8 @@ a screwdriver — it is written for them and for the board in front of them.
    `PROJECTS` table and add its directory name to the Makefile's
    `IOT_ARDUINO_PROJECTS`. See *The Arduino IDE export covers every board*
    below.
-6. If it has a HAL-implementation directory, add that directory's NAME to the
-   purity exclusions in **three** places — `Makefile`'s `lint-iot`,
+6. If it has a HAL-implementation directory that includes Arduino or board-SDK
+   headers, add that directory's NAME to the purity exclusions in **three** places — `Makefile`'s `lint-iot`,
    `ci.yml`'s purity step, and `court-box/tools/strict_compile.sh` — and extend
    the forbidden-include regex with any header family the new board brings.
    ESP32 brought `HTTPClient`, `Preferences`, `HardwareSerial` and the whole

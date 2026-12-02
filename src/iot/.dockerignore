@@ -1,0 +1,11 @@
+# Build context of court-box/Dockerfile.simulator and court-box/Dockerfile.pi (context: src/iot).
+#
+# Never into an image layer: a filled-in secrets.h (a real WiFi password and device key),
+# the host's toolchain venv, and any .pio build tree — objects compiled for another machine's
+# architecture that PlatformIO would happily reuse. The generated Arduino sketches are not
+# built by either image.
+.venv
+**/.pio
+**/secrets.h
+**/arduino
+**/.simstore

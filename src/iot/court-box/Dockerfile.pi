@@ -1,0 +1,39 @@
+# The Raspberry Pi 5 court box, containerised (docker-compose.court-pi.yml at the repo root).
+#
+# Built ON the Pi (or for linux/arm64): the court_pi environment compiles with the build
+# host's own g++, so the image is whatever architecture builds it. A build stage carries the
+# PlatformIO toolchain; the runtime stage carries one binary and nothing else.
+#
+# The build context is src/iot — the PARENT of this project — because court_pi compiles the
+# shared libraries in ../shared/lib as well as this project's own.
+#
+# No secrets.h: the API base URL and the device key are read at run time from the
+# environment (COURT_API_BASE_URL, COURT_DEVICE_API_KEY), never baked into the image.
+FROM python:3.12-slim-bookworm AS build
+WORKDIR /src
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential git \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+RUN pio run -d court-box -e court_pi \
+ && cp court-box/.pio/build/court_pi/program /out-court-pi
+
+FROM debian:bookworm-slim
+ARG BUILD_SHA=unknown
+LABEL org.opencontainers.image.revision=$BUILD_SHA \
+      org.opencontainers.image.title="Crusaders court box (Raspberry Pi 5)"
+ENV BUILD_SHA=$BUILD_SHA \
+    COURT_DATA_DIR=/var/lib/crusaders-court
+COPY --from=build /out-court-pi /usr/local/bin/court_pi
+# The bridge's records (last answer, undelivered events, keys, network set) and the boot
+# state. A named volume, so a redeploy keeps them — they are what a restart restores from.
+VOLUME /var/lib/crusaders-court
+# Root, deliberately, with every capability dropped by the compose file: the device nodes
+# passed in (/dev/gpiochip0, /dev/i2c-1, /dev/ttyAMA0, /dev/watchdog) are owned by root on
+# the host, and their owner bits are all the access the box needs.
+ENTRYPOINT ["/usr/local/bin/court_pi"]
