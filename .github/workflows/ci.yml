@@ -655,8 +655,8 @@ jobs:
           SECRETS
           done
 
-      - name: Build court_mega, court_bridge and the simulator
-        run: pio run -d src/iot/court-box -e court_mega -e court_bridge -e simulator
+      - name: Build court_mega, court_bridge, the simulator and the Raspberry Pi 5 box
+        run: pio run -d src/iot/court-box -e court_mega -e court_bridge -e simulator -e court_pi
 
       # A separate step from the court box's so a red gate names the board that
       # broke. The espressif32 platform is a few hundred megabytes of Xtensa
@@ -734,6 +734,18 @@ jobs:
           rm -f src/iot/court-box/arduino/court_bridge/secrets.h \
                 src/iot/door-gate/arduino/door_gate/secrets.h
 
+      # The Raspberry Pi 5 court box on the Pi's own CPU: the box and its pi_hal driver
+      # suite cross-compiled for aarch64 from the same environments (court-box/tools/
+      # aarch64_cross.py) and run under qemu — the suite in full (a real pty, real
+      # sockets, two threads), then the box itself until it paints its landing and stops
+      # dark. The x86 build of the same box runs end to end in the e2e-device job.
+      - name: Raspberry Pi 5 box on arm64 (cross-built, run under qemu)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-aarch64-linux-gnu qemu-user
+          make test-pi-arm64 PIO=pio PY=python3
+
       # The simulator is what the .NET integration tests talk to, so "it links"
       # is not enough — it has to come up and bind its socket. --port 0 asks the
       # kernel for a free one, so this cannot collide with anything on a runner.
@@ -799,10 +811,11 @@ jobs:
   e2e-device:
     name: End-to-end (device chain)
     runs-on: ubuntu-latest
-    # Two scenarios now, and the door's own steps wait on the real NoShowWorker and
-    # LightsCueWorker rather than short-circuiting them — the BackgroundService
-    # timers are part of what is being proved.
-    timeout-minutes: 40
+    # Three scenarios now — the court box, the door, and the Raspberry Pi 5 box (the
+    # whole court_pi binary against the API, ~3 min) — and the door's own steps wait
+    # on the real NoShowWorker and LightsCueWorker rather than short-circuiting them:
+    # the BackgroundService timers are part of what is being proved.
+    timeout-minutes: 45
     needs: [backend, iot-build]
     services:
       postgres:
@@ -880,7 +893,7 @@ jobs:
 
       # PIO/PY on PATH here rather than in the per-checkout venv the Makefile defaults
       # to, exactly as the `iot` job overrides them for corpus-check.
-      - name: Run the device end-to-end proof (court box, then door)
+      - name: Run the device end-to-end proof (court box, door, then the Pi 5 box)
         env:
           E2E_PG_HOST: localhost
           E2E_PG_PORT: "5432"
@@ -889,8 +902,8 @@ jobs:
           E2E_REQUIRE_GATEWAY: "1"
         run: make test-e2e-device PIO=pio PY=python3
 
-      # Both scenarios write under .tmp/e2e-device/ (the door adds a `-door` suffix to
-      # its run directory), and both empty it on a pass, so anything here is evidence
+      # Every scenario writes under .tmp/e2e-device/ (the door adds a `-door` suffix to
+      # its run directory, the Pi box a `pi-` prefix), and each empties it on a pass, so anything here is evidence
       # from a failure: the API log, the gateway's own error log, and the exchanges.
       - name: Upload scenario scratch on failure
         if: failure()

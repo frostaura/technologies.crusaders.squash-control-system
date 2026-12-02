@@ -14,6 +14,8 @@ PROD = "docker-compose.prod.yml"
 BASE = "docker-compose.yml"
 ONPREM = "docker-compose.onprem.yml"
 TEST = "docker-compose.test.yml"
+COURT_PI = "docker-compose.court-pi.yml"
+COURT_PI_ENV = {"COURT_DEVICE_API_KEY": "infra-test-device-key"}
 OUR_IMAGES = ("backend", "frontend", "gateway")
 DEV_ENV = {"POSTGRES_PASSWORD": "infra-test-pw", "JWT_SECRET": "infra-test-jwt"}
 
@@ -60,7 +62,8 @@ class PinnedImageTests(unittest.TestCase):
         self.assertRegex(image, r"^cloudflare/cloudflared:\d{4}\.\d{1,2}\.\d+$")
 
     def test_every_dockerfile_base_is_pinned(self):
-        for path in ("src/backend/Dockerfile", "src/frontend/Dockerfile", "nginx/Dockerfile"):
+        for path in ("src/backend/Dockerfile", "src/frontend/Dockerfile", "nginx/Dockerfile",
+                     "src/iot/court-box/Dockerfile.pi"):
             for line in (REPO / path).read_text().splitlines():
                 match = re.match(r"^FROM\s+(\S+)", line)
                 if match:
@@ -84,6 +87,9 @@ class LogRotationTests(unittest.TestCase):
 
     def test_every_onprem_service_rotates_its_log(self):
         self.assert_rotated((BASE, ONPREM), DEV_ENV)
+
+    def test_the_court_box_rotates_its_log(self):
+        self.assert_rotated((COURT_PI,), COURT_PI_ENV)
 
     def test_production_does_not_log_every_ef_command(self):
         env = services(compose_config(PROD))["backend"]["environment"]
@@ -173,13 +179,66 @@ class BuildShaTests(unittest.TestCase):
     """IO-05 / IO-17: every image records its commit; CI's BUILD_SHA reaches something now."""
 
     def test_every_dockerfile_declares_build_sha_and_labels_the_revision(self):
-        for path in ("src/backend/Dockerfile", "src/frontend/Dockerfile", "nginx/Dockerfile"):
+        for path in ("src/backend/Dockerfile", "src/frontend/Dockerfile", "nginx/Dockerfile",
+                     "src/iot/court-box/Dockerfile.pi"):
             text = (REPO / path).read_text()
             runtime = text[text.rindex("\nFROM "):]
             with self.subTest(dockerfile=path):
                 self.assertRegex(runtime, r"\nARG BUILD_SHA=")
                 self.assertRegex(runtime, r"\nLABEL org\.opencontainers\.image\.revision=\$BUILD_SHA")
                 self.assertRegex(runtime, r"\nENV BUILD_SHA=\$BUILD_SHA")
+
+
+class CourtPiStackTests(unittest.TestCase):
+    """The Raspberry Pi 5 court box's stack: what it may touch, and what it must never lose."""
+
+    def court_box(self, **env: str) -> dict:
+        return services(compose_config(COURT_PI, **{**COURT_PI_ENV, **env}))["court-box"]
+
+    def test_it_refuses_to_start_without_the_device_key(self):
+        with self.assertRaises(AssertionError):
+            compose_config(COURT_PI)
+
+    def test_the_key_is_read_from_the_environment_and_never_written_in_the_file(self):
+        self.assertEqual(self.court_box()["environment"]["COURT_DEVICE_API_KEY"], "infra-test-device-key")
+        self.assertNotRegex((REPO / COURT_PI).read_text(), r"COURT_DEVICE_API_KEY:\s*[\"']?[A-Za-z0-9]{16,}")
+
+    def test_it_dials_the_club_stack_on_this_pi_unless_told_otherwise(self):
+        self.assertEqual(self.court_box()["environment"]["COURT_API_BASE_URL"], "http://127.0.0.1:8088")
+        moved = self.court_box(COURT_API_BASE_URL="http://192.168.1.10:8088")
+        self.assertEqual(moved["environment"]["COURT_API_BASE_URL"], "http://192.168.1.10:8088")
+
+    def test_host_networking_keeps_the_boxs_mac_identity(self):
+        self.assertEqual(self.court_box()["network_mode"], "host")
+
+    def test_exactly_the_four_devices_it_needs_and_nothing_privileged(self):
+        box = self.court_box()
+        targets = sorted(d["target"] for d in box["devices"])
+        self.assertEqual(targets, ["/dev/gpiochip0", "/dev/i2c-1", "/dev/ttyAMA0", "/dev/watchdog"])
+        self.assertFalse(box.get("privileged", False))
+        self.assertEqual(box["cap_drop"], ["ALL"])
+        self.assertIn("no-new-privileges:true", box["security_opt"])
+        self.assertEqual(box["environment"]["COURT_WATCHDOG"], "/dev/watchdog")
+
+    def test_an_older_kernels_gpiochip_is_one_variable(self):
+        chip = [d for d in self.court_box(COURT_GPIOCHIP_HOST="/dev/gpiochip4")["devices"]
+                if d["target"] == "/dev/gpiochip0"][0]
+        self.assertEqual(chip["source"], "/dev/gpiochip4")
+
+    def test_its_records_survive_a_redeploy_and_it_restarts_itself(self):
+        box = self.court_box()
+        mounts = {m["target"]: m for m in box["volumes"]}
+        self.assertEqual(mounts["/var/lib/crusaders-court"]["type"], "volume")
+        self.assertEqual(box["environment"]["COURT_DATA_DIR"], "/var/lib/crusaders-court")
+        self.assertEqual(box["restart"], "unless-stopped")
+
+    def test_it_is_built_from_this_repository_with_no_secret_in_the_context(self):
+        build = self.court_box()["build"]
+        self.assertTrue(build["context"].endswith("src/iot"))
+        self.assertEqual(build["dockerfile"], "court-box/Dockerfile.pi")
+        ignored = (REPO / "src/iot/.dockerignore").read_text().split()
+        for pattern in ("**/secrets.h", ".venv", "**/.pio"):
+            self.assertIn(pattern, ignored)
 
 
 if __name__ == "__main__":

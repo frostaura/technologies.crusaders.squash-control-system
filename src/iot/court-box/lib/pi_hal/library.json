@@ -1,0 +1,10 @@
+{
+  "name": "pi_hal",
+  "version": "1.0.0",
+  "description": "Real drivers for the hal ports on the Raspberry Pi 5 court box: GPIO character device (relays, buttons), i2c-dev (the PCF8574 LCD backpack through the PCA9306), a termios UART (the GM65 scanner), the in-process link between the relay half and the bridge, file records, a socket HTTP client and the kernel watchdog. The wiring sheet lives in PinMap.h and nowhere else. Linux-only calls are behind __linux__ so the host suite still compiles on a Mac.",
+  "keywords": "hal, drivers, raspberry pi, linux",
+  "frameworks": "*",
+  "platforms": "native",
+  "dependencies": { "hal": "*", "timebase": "*", "bridgelogic": "*", "courtlogic": "*" },
+  "build": { "flags": ["-I include"] }
+}

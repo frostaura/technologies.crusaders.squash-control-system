@@ -17,9 +17,30 @@ exchanges plus the API log tail.
 | `door_evening.py` | the **door**: one board's whole evening — and it reads every device response *the way the board does*, over a raw socket. See [Why the door reads its own sockets](#why-the-door-reads-its-own-sockets) |
 | `wire.py` | not a scenario: the board-grade HTTP reader `door_evening.py` uses |
 | `gate_sim.py` | not a scenario either: the **compiled door firmware**, driven as a process. Step `DSIM`. See [The door's own firmware](#dsim--the-doors-own-firmware-in-the-chain) |
+| `pi_box.py` | the **Raspberry Pi 5 court box**: the whole `court_pi` binary — the relay half AND the bridge, so nothing on the box's side is played — against the real API. See [The Pi 5 box](#pi_boxpy--the-raspberry-pi-5-court-box) |
 
 The court box runs first because it is the shorter of the two and a shorter failure is the
-cheaper signal. The rest of this file is `scenario.py`'s unless a heading says otherwise.
+cheaper signal; the Pi box runs last (`make test-e2e-pi` runs it alone). The rest of this file is
+`scenario.py`'s unless a heading says otherwise.
+
+## `pi_box.py` — the Raspberry Pi 5 court box
+
+`scenario.py` plays the ESP8266 bridge. On the Pi both halves are one binary, so this script plays
+nothing on the box's side: it starts `src/iot/court-box/.pio/build/court_pi/program --virtual`
+(console relays, LCD, scanner and buttons instead of the Pi's pins) against the real API on a fresh
+database, and does only what people do. `E2E_COURT_PI=<path>` runs another build of the same box —
+the arm64 one behind a `qemu-aarch64` wrapper is how it was proven on the Pi's own instruction set.
+The Pi's drivers themselves (GPIO, I2C, UART) are `test_pi_hal`'s, in the host suite.
+
+| Step | Assertion, in one line |
+|---|---|
+| PI-1 | the binary boots as 4.0.0 from power-on and paints its own landing; the box registers itself on its first heartbeat under its MAC on `[1,2,3,4]`, reporting 4.0.0 for both halves, the v3 capabilities and the relay half's own `mega` report; the admin acknowledges it (named, courts confirmed) |
+| PI-2 | a booked member's QR lights court 3 (relay C) at pin level HIGH, nothing else moves, the glass greets them by name, and the server records `court.lights_on` online in their name |
+| PI-3 | a member with no booking scans, is asked to pick a court, presses court B then the first duration key, court 2 lights, and they paid exactly 15 minutes |
+| PI-4 | the API is stopped; a booked member's QR lights court 1 from the box's cached roster |
+| PI-5 | the API comes back; the box's queue delivers the offline activation (one `device.activation`, `offline`) and the member's ledger holds only the booking charge — attended, no refund, no penalty |
+| PI-6 | the box has persisted an answer carrying the relay snapshot; SIGTERM ends it with exit 0 and every lit court OFF; the restart reports `external` and re-lights A, B and C **within 10 s with no scan** (bridge 3.1.1), leaves D dark, is the same Devices row, and reports `restore: warm` |
+| PI-7 | the final stop is clean and leaves every court dark |
 
 ## What is real and what is played
 
