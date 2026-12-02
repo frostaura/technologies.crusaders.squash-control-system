@@ -50,7 +50,8 @@ REPORT = S.REPORT
 WALKER = "MEM-1001"   # no booking: shows the member-ident code and buys a walk-up at the panel
 ONLINE = "MEM-1003"   # booked on court 3: activated online
 OFFLINE = "MEM-1002"  # booked on court 1: activated from the roster while the API is down
-PASSWORD = "pi-box-member-pw"
+# Drawn per run: the members' throwaway passwords live in a database this run creates and drops.
+PASSWORD = secrets.token_urlsafe(18)
 
 
 class PiBox:
