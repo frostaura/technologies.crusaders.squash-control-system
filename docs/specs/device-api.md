@@ -684,3 +684,61 @@ SDK, lwIP and libc objects, as the analysis's `stackan.py` did.
   screen.
 - **No relay state in the Mega's EEPROM** — [`device-serial-protocol.md`](device-serial-protocol.md),
   v3, *Relay reconcile*.
+
+---
+
+## 15. Switching a court from the console (`rc:1`)
+
+Added 2026-12-09 at the founder's request, after the first Pi end-to-end session: an admin must be
+able to switch a court's lights **on and off from the Control board**, without walking to the box.
+Every switch is attributed (who, when, why) in the change record and on the court's history.
+
+### 15.1 On — a free club session the snapshot lights
+
+`POST /api/v1/admin/courts/{courtNumber}/lights/on` with `{ "minutes": n, "reason": "…" }`.
+
+- Creates a **club session**: a booking on that court from **now** for `minutes`, charged to
+  nobody, **checked in at creation** (so it is never a no-show and is in the snapshot at once),
+  its label the reason. `minutes` is 1..`walk_up_max_minutes` (never above the relay cap, BD-12).
+- Refused when anything is in play on that court now (`court_in_use`), or a booking starts inside
+  the requested window (`would_overlap`, with the minutes that would fit), or no acknowledged box
+  drives the court (`court_not_on_device`), or `relay_restore_enabled` is false (`restore_disabled`:
+  the box would never light it).
+- **No firmware change.** §4's reconcile owes light to a snapshot entry; the box lights the court
+  on its next accepted beat (≤ `heartbeat_seconds`) and reports it in `relight`. The console shows
+  *Sent — waiting for the box* until `relay_state` confirms it.
+
+### 15.2 Off — an explicit command, never the snapshot
+
+The snapshot still never switches anything off (§4). Off is its own transient key, only for a box
+that names **`rc:1`** in `caps`:
+
+`POST /api/v1/admin/courts/{courtNumber}/lights/off` with `{ "reason": "…" }`.
+
+- The server records an **off command** `{ id, court, relay, ref, issued_at, issued_by, reason }`,
+  where `ref` is the snapshot `ref` of the booking in play (or `-` when the server believes the
+  court dark but the box last reported it lit). At the same moment every booking of the chained run
+  in play on that court is **ended by the club**: dropped from the snapshot exactly as a `member`
+  release drops it (§3), so the box cannot re-light it. **No minutes are refunded automatically**;
+  the console says so and links the member's ledger.
+- Refused when the court's box does not name `rc:1` (`box_cannot_switch_off`) or the court is dark
+  on both the record and the box's last `relay_state` (`already_off`).
+
+**Response key `lights_off`** (after `net`, transient, `rc:1` only): up to four elements
+`"<cmd>|<relay>|<ref>"`, `cmd` eight lowercase hex. Re-sent on every beat until acknowledged or
+until it expires **120 s** after `issued_at` (the console then shows *The box did not confirm*).
+
+**Box behaviour.** For each element, once per `cmd` (the bridge remembers the last 8 executed):
+if the relay is lit and either `ref` is `-` or equals the ref the box lit it for, send `!OFF` to
+that relay, apply member-release suppression to that ref (§4), and queue a release event with
+**cause `admin`**; otherwise do nothing. Either way acknowledge it.
+
+**Request field `lights_off_done`** (box, after `relight`): `"<cmd>|<result>"` for every command
+handled since the last accepted beat, `result` one of `off` (switched off), `dark` (already
+dark), `stale` (lit for a different ref — a new game started; untouched).
+
+**Release cause `admin`** joins §9's list. Like `member` it excludes the booking from the snapshot;
+unlike `member` it is never counted against the member.
+
+Pinned: `http/` `v3-heartbeat-response-lights-off`, `v3-heartbeat-request-lights-off-done`;
+`v3-events-request-release-cause` gains an `admin` case.
