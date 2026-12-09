@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { STREAM_SILENCE_MS } from "./api";
 import { adminEndpoints, type ControlBoardCourt, type ControlBoardView } from "./adminApi";
 import { type FreshnessMode } from "./monitoringCopy";
@@ -195,12 +195,66 @@ export function useControlBoard(options: Options = {}): ControlBoardRead {
   // reconnects, and the connect's snapshot catches it up.
   const visible = useSyncExternalStore(subscribeVisibility, tabVisible, () => true);
 
+  useBoardStream({
+    active: stream && !degraded && visible, failures, resyncMs, fallbackAfterFailures, fallbackWindowMs, refresh,
+    setDegraded, setMode, setView, setError, setReadAt, setLoading,
+  });
+
+  // The content watchdog, while streaming: nothing new for two heartbeats → re-read the club over
+  // plain HTTP (see CONTENT_SILENCE_MS). Measured from the last thing that reached the board —
+  // a frame or a read — so a busy evening's deltas never trigger it, and a resync that fails is
+  // tried again after the same wait rather than never.
   useEffect(() => {
-    if (!stream || degraded || !visible) return;
+    if (!stream || degraded || !visible || readAt === null) return;
+    const wait = Math.max(0, contentSilenceMs - (Date.now() - readAt));
+    const timer = setTimeout(() => {
+      void refresh().finally(() => setResyncs((n) => n + 1));
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [stream, degraded, visible, readAt, resyncs, contentSilenceMs, refresh]);
+
+  /*
+   * `lost` outranks both live and polling, and it is the one mode derived rather than set:
+   * it is true exactly when the most recent read failed, whichever mechanism made it. A page
+   * that said "live" over a failed read would be asserting the freshest thing it can say
+   * about the stalest thing it holds.
+   */
+  const resolved: FreshnessMode = error ? "lost" : mode;
+
+  return { view, loading, error, mode: resolved, readAt, refresh };
+}
+
+/** What the live channel needs from the board's state: its switch, its counters and its setters. */
+type BoardStreamDeps = {
+  /** Streaming is wanted, has not been given up on, and the tab is visible. */
+  active: boolean;
+  failures: RefObject<{ count: number; firstAt: number }>;
+  resyncMs: RefObject<number>;
+  fallbackAfterFailures: number;
+  fallbackWindowMs: number;
+  refresh: () => Promise<void>;
+  setDegraded: Dispatch<SetStateAction<boolean>>;
+  setMode: Dispatch<SetStateAction<FreshnessMode>>;
+  setView: Dispatch<SetStateAction<ControlBoardView | null>>;
+  setError: Dispatch<SetStateAction<unknown>>;
+  setReadAt: Dispatch<SetStateAction<number | null>>;
+  setLoading: Dispatch<SetStateAction<boolean>>;
+};
+
+/**
+ * The board's live channel (the SSE stream): a ticket, the stream, its snapshots and court
+ * deltas, the silence and overdue-snapshot watchdogs, backoff, and the fallback count. Its own
+ * hook so {@link useControlBoard} stays one screen long (`make complexity`'s 200-line gate).
+ */
+function useBoardStream(deps: BoardStreamDeps): void {
+  const {
+    active, failures, resyncMs, fallbackAfterFailures, fallbackWindowMs, refresh,
+    setDegraded, setMode, setView, setError, setReadAt, setLoading,
+  } = deps;
+  useEffect(() => {
+    if (!active) return;
     // A browser with no EventSource can never stream, so this is a one-shot capability check
-    // and not a render loop: `degraded` is in this effect's deps precisely so that setting it
-    // stops the effect running again.
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- see above
+    // and not a render loop: `degraded` feeds `active`, so setting it stops the effect running again.
     if (typeof EventSource === "undefined") { setDegraded(true); return; }
 
     let es: EventSource | null = null;
@@ -313,30 +367,8 @@ export function useControlBoard(options: Options = {}): ControlBoardRead {
       clearSilence();
       es?.close();
     };
-  }, [stream, degraded, visible, fallbackAfterFailures, fallbackWindowMs, refresh]);
-
-  // The content watchdog, while streaming: nothing new for two heartbeats → re-read the club over
-  // plain HTTP (see CONTENT_SILENCE_MS). Measured from the last thing that reached the board —
-  // a frame or a read — so a busy evening's deltas never trigger it, and a resync that fails is
-  // tried again after the same wait rather than never.
-  useEffect(() => {
-    if (!stream || degraded || !visible || readAt === null) return;
-    const wait = Math.max(0, contentSilenceMs - (Date.now() - readAt));
-    const timer = setTimeout(() => {
-      void refresh().finally(() => setResyncs((n) => n + 1));
-    }, wait);
-    return () => clearTimeout(timer);
-  }, [stream, degraded, visible, readAt, resyncs, contentSilenceMs, refresh]);
-
-  /*
-   * `lost` outranks both live and polling, and it is the one mode derived rather than set:
-   * it is true exactly when the most recent read failed, whichever mechanism made it. A page
-   * that said "live" over a failed read would be asserting the freshest thing it can say
-   * about the stalest thing it holds.
-   */
-  const resolved: FreshnessMode = error ? "lost" : mode;
-
-  return { view, loading, error, mode: resolved, readAt, refresh };
+  }, [active, failures, resyncMs, fallbackAfterFailures, fallbackWindowMs, refresh,
+    setDegraded, setMode, setView, setError, setReadAt, setLoading]);
 }
 
 /** The snapshot interval a board declares, in millis, else the server's default. */

@@ -1,6 +1,6 @@
 import type {
   AdminBulkResult, AdminChangePage, AdminChangeRow, AdminItemResult, AdminPerson, ControlBoardBooking,
-  ControlBoardBox, ControlBoardCourt, ControlBoardDevice, ControlBoardLights, ControlBoardView, DeviceErrorCounts, DeviceErrorPage,
+  ControlBoardBox, ControlBoardCourt, ControlBoardDevice, ControlBoardRemote, ControlBoardRemoteCommand, ControlBoardLights, ControlBoardView, DeviceErrorCounts, DeviceErrorPage,
   DeviceErrorRow, MemberBookingRules, MemberCodeResetResult, MemberGroup, MemberGroupChip, MemberGroupPreview,
   MemberGroupSaved, MemberGroupsSetResult, MemberTariff, MonitoringSummary, StreamTicket, TraceActor, TraceEvent,
   TraceView, AdminAdjustResult, AdminPackage, AdminSellResult, adminEndpoints,
@@ -63,7 +63,18 @@ export function controlBoardRealtime(): NonNullable<ControlBoardView["realtime"]
 export function controlBoardCourt(): ControlBoardCourt {
   return {
     court_id: ID, court_number: 1, name: "Court 1", is_active: true, lights: null, current: null, next: null,
-    device: null, door: null, boxes_on_court: 1, other_boxes: [],
+    device: null, door: null, boxes_on_court: 1, other_boxes: [], remote: null,
+  };
+}
+
+/** A court's remote switch (`device-api.md` §15). */
+export function controlBoardRemote(): ControlBoardRemote {
+  return { can_switch_on: true, can_switch_off: false, cannot_reason: null, max_minutes: 90, last: null };
+}
+
+export function controlBoardRemoteCommand(): ControlBoardRemoteCommand {
+  return {
+    kind: "off", issued_at: AT, issued_by_name: "Priya Naidoo", reason: "Nobody on court", state: "confirmed", confirmed_at: AT,
   };
 }
 

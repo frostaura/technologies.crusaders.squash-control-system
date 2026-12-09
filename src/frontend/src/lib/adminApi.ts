@@ -260,6 +260,11 @@ export type ControlBoardRemote = {
   can_switch_off: boolean;
   /** Why neither switch is on offer, in the club's words; null when one is. */
   cannot_reason: string | null;
+  /**
+   * The longest switch-on the endpoint accepts (`walk_up_max_minutes` under the relay cap) — the
+   * dialog's bound. Absent from an API older than it; the dialog then falls back to its own.
+   */
+  max_minutes?: number | null;
   last: ControlBoardRemoteCommand | null;
 };
 
@@ -274,6 +279,8 @@ export type ControlBoardRemoteCommand = {
   issued_by_name: string;
   reason: string;
   state: "sent" | "confirmed" | "not_confirmed" | "stale";
+  /** The beat that confirmed it — null until then, and for `stale`; absent from an older API. */
+  confirmed_at?: string | null;
 };
 
 /** `POST /admin/courts/{n}/lights/on` — a free club session from now (`device-api.md` §15.1). */

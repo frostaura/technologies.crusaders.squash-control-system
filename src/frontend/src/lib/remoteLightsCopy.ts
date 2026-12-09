@@ -20,9 +20,19 @@ import type { ControlBoardRemoteCommand } from "./adminApi";
 /** The presets offered beside the minutes field, and its default. */
 export const SWITCH_ON_PRESETS = [15, 30, 45, 60] as const;
 export const SWITCH_ON_DEFAULT_MINUTES = 30;
-/** The field's bounds. The API refuses above the club's walk-up cap with its own words. */
+/**
+ * The field's bounds. The upper one is the API's (`remote.max_minutes`, the club's walk-up cap under
+ * the relay cap); {@link SWITCH_ON_FALLBACK_MAX_MINUTES} is used only when an older API sends none.
+ */
 export const SWITCH_ON_MIN_MINUTES = 1;
-export const SWITCH_ON_MAX_MINUTES = 90;
+export const SWITCH_ON_FALLBACK_MAX_MINUTES = 90;
+
+/** The dialog's upper bound: the API's when it sent a usable one, else the fallback. */
+export function switchOnMaxMinutes(maxMinutes: number | null | undefined): number {
+  return typeof maxMinutes === "number" && Number.isInteger(maxMinutes) && maxMinutes >= SWITCH_ON_MIN_MINUTES
+    ? maxMinutes
+    : SWITCH_ON_FALLBACK_MAX_MINUTES;
+}
 
 export const REMOTE_COPY = {
   switchOn: "Switch on…",
@@ -35,9 +45,9 @@ export const REMOTE_COPY = {
   offCancel: "Keep it on",
   minutesLabel: "For how long",
   minutesPresets: "Minutes",
-  minutesField: "Minutes (1–90)",
-  minutesHelp: `Between ${SWITCH_ON_MIN_MINUTES} and ${SWITCH_ON_MAX_MINUTES} minutes, from now.`,
-  minutesMissing: `Say how long — a whole number of minutes from ${SWITCH_ON_MIN_MINUTES} to ${SWITCH_ON_MAX_MINUTES}.`,
+  minutesField: (max: number) => `Minutes (${SWITCH_ON_MIN_MINUTES}–${max})`,
+  minutesHelp: (max: number) => `Between ${SWITCH_ON_MIN_MINUTES} and ${max} minutes, from now.`,
+  minutesMissing: (max: number) => `Say how long — a whole number of minutes from ${SWITCH_ON_MIN_MINUTES} to ${max}.`,
   reasonLabel: "Why?",
   reasonHelp: "Kept with the switch on the club's change record, and shown on the court's tile.",
   onPlaceholder: "Coaching session, court check, a member's scanner trouble…",
@@ -71,7 +81,18 @@ export const REMOTE_REFUSALS: Record<string, string> = {
   box_cannot_switch_off: "This court's box can't be switched off from here — its firmware does not take the command."
     + " Use the OFF button at the box, or the wall.",
   already_off: "The court is already off — on the club's record and by the box's last report.",
+  court_inactive: "This court is deactivated in Settings, so it can't be switched on from here.",
 };
+
+/**
+ * Why a tile offers no switch: the read model's `cannot_reason` is the endpoint's own refusal code
+ * (§15), said in the same words the refusal itself would be. A code this build does not know is
+ * said generically rather than shown raw.
+ */
+export function cannotSwitchLine(code: string | null | undefined): string | null {
+  if (!code) return null;
+  return REMOTE_REFUSALS[code] ?? "This court can't be switched from here right now.";
+}
 
 export function wouldOverlap(fits: number | null): string {
   if (fits === null || fits < 1) return "A booking starts inside that time. Choose fewer minutes.";

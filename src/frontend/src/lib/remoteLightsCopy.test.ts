@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  REMOTE_REFUSALS, offDescription, remoteStateLine, remoteUnsure, remoteWhoLine, wouldOverlap,
+  REMOTE_REFUSALS, SWITCH_ON_FALLBACK_MAX_MINUTES, cannotSwitchLine, offDescription, remoteStateLine, remoteUnsure,
+  remoteWhoLine, switchOnMaxMinutes, wouldOverlap,
 } from "./remoteLightsCopy";
 import type { ControlBoardRemoteCommand } from "./adminApi";
 
@@ -47,5 +48,23 @@ describe("the remote switch's words (device-api.md §15)", () => {
     expect(words.checked).toContain("no switch off was recorded for Court 2");
     expect(words.unchecked).toContain("whether Court 2 was switched off");
     expect(words.unchecked).toContain("Refresh the board");
+  });
+});
+
+describe("the switch-on bound and the no-switch line come from the API (device-api.md §15)", () => {
+  it("bounds the minutes by the API's max_minutes, falling back only when it sent none", () => {
+    expect(switchOnMaxMinutes(60)).toBe(60);
+    expect(switchOnMaxMinutes(120)).toBe(120);
+    expect(switchOnMaxMinutes(undefined)).toBe(SWITCH_ON_FALLBACK_MAX_MINUTES);
+    expect(switchOnMaxMinutes(null)).toBe(SWITCH_ON_FALLBACK_MAX_MINUTES);
+    expect(switchOnMaxMinutes(0)).toBe(SWITCH_ON_FALLBACK_MAX_MINUTES);
+  });
+
+  it("says a cannot_reason code in the refusal's own words, and never shows a code raw", () => {
+    expect(cannotSwitchLine("court_not_on_device")).toBe(REMOTE_REFUSALS.court_not_on_device);
+    expect(cannotSwitchLine("box_cannot_switch_off")).toBe(REMOTE_REFUSALS.box_cannot_switch_off);
+    expect(cannotSwitchLine("court_inactive")).toBe(REMOTE_REFUSALS.court_inactive);
+    expect(cannotSwitchLine("something_new")).not.toMatch(/_/);
+    expect(cannotSwitchLine(null)).toBeNull();
   });
 });

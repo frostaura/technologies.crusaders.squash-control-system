@@ -11,8 +11,8 @@ import { REQUIRED_MARK } from "../../lib/confirmDialogCopy";
 import { unsureSentence } from "../../lib/lostReply";
 import { lightsSecondsLeft } from "../../lib/monitoringCopy";
 import {
-  REMOTE_COPY, REMOTE_REFUSALS, SWITCH_ON_DEFAULT_MINUTES, SWITCH_ON_MAX_MINUTES, SWITCH_ON_MIN_MINUTES, SWITCH_ON_PRESETS,
-  offDescription, remoteStateLine, remoteUnsure, remoteWhoLine, wouldOverlap,
+  REMOTE_COPY, REMOTE_REFUSALS, SWITCH_ON_DEFAULT_MINUTES, SWITCH_ON_MIN_MINUTES, SWITCH_ON_PRESETS,
+  cannotSwitchLine, offDescription, remoteStateLine, remoteUnsure, remoteWhoLine, switchOnMaxMinutes, wouldOverlap,
 } from "../../lib/remoteLightsCopy";
 import { cn } from "../../lib/utils";
 import type { ControlBoardCourt, ControlBoardRemote, ControlBoardRemoteCommand } from "../../lib/adminApi";
@@ -40,7 +40,9 @@ export function RemoteLights(props: {
 }) {
   const { court, remote, wall, timezone } = props;
   if (!remote) return null;
-  const controls = wall ? null : <RemoteControls {...props} remote={remote} />;
+  // Named rather than spread: lizard's .tsx parser loses every function after a `{...props}`
+  // attribute, and `make complexity` then scored the rest of this file as one function.
+  const controls = wall ? null : <RemoteControls base={props} remote={remote} />;
   if (!remote.last && !controls) return null;
   return (
     <div data-remote-lights="" className="flex flex-col gap-2">
@@ -50,10 +52,16 @@ export function RemoteLights(props: {
   );
 }
 
-/** The box's own confirmation time, when it is at or after the command — the time the box acted. */
+/**
+ * When the box confirmed the switch: the command's own `confirmed_at` (§15 — the beat that confirmed
+ * it). Only an API older than that field falls back to the light's confirmation time, and then only
+ * when it is at or after the command.
+ */
 function confirmedAfter(court: ControlBoardCourt, last: ControlBoardRemoteCommand): string | null {
+  if (last.state !== "confirmed") return null;
+  if (last.confirmed_at !== undefined) return last.confirmed_at;
   const at = court.lights?.confirmed_at;
-  if (!at || last.state !== "confirmed") return null;
+  if (!at) return null;
   return Date.parse(at) >= Date.parse(last.issued_at) ? at : null;
 }
 
@@ -79,16 +87,19 @@ function RemoteState({ last, confirmedAt, timezone }: {
   );
 }
 
-function RemoteControls(props: Parameters<typeof RemoteLights>[0] & { remote: ControlBoardRemote }) {
-  const { remote, court } = props;
+function RemoteControls({ base: props, remote }: { base: Parameters<typeof RemoteLights>[0]; remote: ControlBoardRemote }) {
+  const { court } = props;
   if (!remote.can_switch_on && !remote.can_switch_off) {
-    return remote.cannot_reason
-      ? <p data-remote-cannot="" className="text-[calc(0.75rem*var(--board-scale,1))] text-text-muted">{remote.cannot_reason}</p>
+    const why = cannotSwitchLine(remote.cannot_reason);
+    return why
+      ? <p data-remote-cannot="" className="text-[calc(0.75rem*var(--board-scale,1))] text-text-muted">{why}</p>
       : null;
   }
   return (
     <div className="flex flex-wrap gap-2">
-      {remote.can_switch_on ? <SwitchOnDialog court={court} onSwitchOn={props.onSwitchOn} /> : null}
+      {remote.can_switch_on ? (
+        <SwitchOnDialog court={court} max={switchOnMaxMinutes(remote.max_minutes)} onSwitchOn={props.onSwitchOn} />
+      ) : null}
       {remote.can_switch_off ? (
         <SwitchOffDialog
           court={court}
@@ -120,18 +131,22 @@ function describeRemote(kind: "on" | "off", court: string) {
   };
 }
 
-function parseMinutes(text: string): number | null {
+function parseMinutes(text: string, max: number): number | null {
   if (!/^\d+$/.test(text.trim())) return null;
   const value = Number(text.trim());
-  return value >= SWITCH_ON_MIN_MINUTES && value <= SWITCH_ON_MAX_MINUTES ? value : null;
+  return value >= SWITCH_ON_MIN_MINUTES && value <= max ? value : null;
 }
 
-function SwitchOnDialog({ court, onSwitchOn }: { court: ControlBoardCourt; onSwitchOn: (minutes: number, reason: string) => Promise<void> }) {
-  const [minutesText, setMinutesText] = useState(String(SWITCH_ON_DEFAULT_MINUTES));
+function SwitchOnDialog({ court, max, onSwitchOn }: {
+  court: ControlBoardCourt; max: number; onSwitchOn: (minutes: number, reason: string) => Promise<void>;
+}) {
+  const defaultMinutes = Math.min(SWITCH_ON_DEFAULT_MINUTES, max);
+  const presets = SWITCH_ON_PRESETS.filter((p) => p <= max);
+  const [minutesText, setMinutesText] = useState(String(defaultMinutes));
   const [reason, setReason] = useState("");
   const presetsLabel = useId();
-  const minutes = parseMinutes(minutesText);
-  const preset = SWITCH_ON_PRESETS.find((p) => p === minutes);
+  const minutes = parseMinutes(minutesText, max);
+  const preset = presets.find((p) => p === minutes);
   return (
     <ConfirmDialog
       trigger={<Button variant="outline" size="sm">{REMOTE_COPY.switchOn}</Button>}
@@ -143,11 +158,11 @@ function SwitchOnDialog({ court, onSwitchOn }: { court: ControlBoardCourt; onSwi
       codes={REMOTE_REFUSALS}
       describe={describeRemote("on", court.name)}
       notReady={reason.trim() === "" || minutes === null}
-      notReadyMessage={reason.trim() === "" ? REMOTE_COPY.reasonMissing : REMOTE_COPY.minutesMissing}
+      notReadyMessage={reason.trim() === "" ? REMOTE_COPY.reasonMissing : REMOTE_COPY.minutesMissing(max)}
       onConfirm={async () => {
         await onSwitchOn(minutes!, reason.trim());
         setReason("");
-        setMinutesText(String(SWITCH_ON_DEFAULT_MINUTES));
+        setMinutesText(String(defaultMinutes));
       }}
     >
       <ReasonField value={reason} onChange={setReason} placeholder={REMOTE_COPY.onPlaceholder} />
@@ -159,18 +174,18 @@ function SwitchOnDialog({ court, onSwitchOn }: { court: ControlBoardCourt; onSwi
           role="radiogroup" aria-labelledby={presetsLabel}
           className="grid w-full grid-cols-[repeat(auto-fit,minmax(min(100%,6.5rem),1fr))]"
         >
-          {SWITCH_ON_PRESETS.map((p) => (
+          {presets.map((p) => (
             <ToggleGroupItem key={p} value={String(p)}>{`${p} minutes`}</ToggleGroupItem>
           ))}
         </ToggleGroup>
         <Field invalid={minutes === null}>
-          <FieldLabel>{REMOTE_COPY.minutesField}</FieldLabel>
+          <FieldLabel>{REMOTE_COPY.minutesField(max)}</FieldLabel>
           <Input
-            type="number" inputMode="numeric" min={SWITCH_ON_MIN_MINUTES} max={SWITCH_ON_MAX_MINUTES} step={1}
+            type="number" inputMode="numeric" min={SWITCH_ON_MIN_MINUTES} max={max} step={1}
             value={minutesText} onChange={(e) => setMinutesText(e.target.value)}
           />
-          <FieldError>{minutes === null ? REMOTE_COPY.minutesMissing : null}</FieldError>
-          <FieldDescription>{REMOTE_COPY.minutesHelp}</FieldDescription>
+          <FieldError>{minutes === null ? REMOTE_COPY.minutesMissing(max) : null}</FieldError>
+          <FieldDescription>{REMOTE_COPY.minutesHelp(max)}</FieldDescription>
         </Field>
       </div>
     </ConfirmDialog>

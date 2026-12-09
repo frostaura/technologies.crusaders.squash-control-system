@@ -118,6 +118,26 @@ describe("switching a court on from the board", () => {
     expect(postsTo(stub, ON_PATH)).toHaveLength(0);
   });
 
+  it("bounds the minutes by the API's max_minutes, offering only the presets that fit", async () => {
+    const stub = stubFetch(routes(boardFixture({ courts: [darkCourt({ max_minutes: 40 })] }), [
+      { method: "POST", path: ON_PATH, body: {} },
+    ]));
+    renderPage(<ControlBoardPage />);
+    const dialog = await openDialog(/Switch on…/);
+    const minutes = within(dialog).getByRole("spinbutton");
+    expect(minutes).toHaveAttribute("max", "40");
+    expect(minutes).toHaveValue(30);
+    expect(dialog).toHaveTextContent("Minutes (1–40)");
+    expect(within(dialog).getAllByRole("radio")).toHaveLength(2);
+    expect(within(dialog).getByRole("radio", { name: "30 minutes" })).toHaveAttribute("aria-checked", "true");
+    expect(within(dialog).queryByRole("radio", { name: "45 minutes" })).not.toBeInTheDocument();
+    typeReason(dialog, "Court check");
+    fireEvent.change(minutes, { target: { value: "45" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Switch on" }));
+    expect((await within(dialog).findAllByText(/whole number of minutes from 1 to 40/)).length).toBeGreaterThan(0);
+    expect(postsTo(stub, ON_PATH)).toHaveLength(0);
+  });
+
   it("refuses minutes outside 1–90 in words, before anything is sent", async () => {
     const stub = stubFetch(routes(boardFixture({ courts: [darkCourt()] }), [{ method: "POST", path: ON_PATH, body: {} }]));
     renderPage(<ControlBoardPage />);
@@ -275,19 +295,35 @@ describe("what the tile says about a switch", () => {
     expect(await screen.findByText("Switched on — confirmed by the box at 18:01.")).toBeInTheDocument();
   });
 
+  it("uses the command's own confirmed_at, not the light's, and gives no time when it has none", async () => {
+    const base = boardCourtFixture();
+    const court = (confirmedAt: string | null, id: string, n: number, name: string) => boardCourtFixture({
+      court_id: id, court_number: n, name,
+      lights: { ...base.lights!, confirmed_state: "on", confirmed_at: "2026-09-22T16:05:00.000Z" },
+      remote: { can_switch_on: false, can_switch_off: false, cannot_reason: null, last: command({ state: "confirmed", confirmed_at: confirmedAt }) },
+    });
+    stubFetch(routes(boardFixture({ courts: [court("2026-09-22T16:00:40.000Z", "c2", 2, "Court 2"), court(null, "c3", 3, "Court 3")] })));
+    renderPage(<ControlBoardPage />);
+    expect(await screen.findByText("Switched on — confirmed by the box at 18:00.")).toBeInTheDocument();
+    expect(screen.getByText("Switched on — confirmed by the box.")).toBeInTheDocument();
+    const lines = Array.from(document.querySelectorAll("[data-remote-state]")).map((e) => e.textContent ?? "");
+    expect(lines.some((t) => t.includes("18:05"))).toBe(false);
+  });
+
   it("says why a court cannot be switched instead of rendering a dead button", async () => {
     stubFetch(routes(boardFixture({
-      courts: [darkCourt({ can_switch_on: false, cannot_reason: "No box drives this court." })],
+      courts: [darkCourt({ can_switch_on: false, cannot_reason: "court_not_on_device" })],
     })));
     renderPage(<ControlBoardPage />);
-    expect(await screen.findByText("No box drives this court.")).toBeInTheDocument();
+    expect(await screen.findByText(/No box the club has acknowledged drives this court/)).toBeInTheDocument();
+    expect(screen.queryByText("court_not_on_device")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Switch (on|off)…/ })).not.toBeInTheDocument();
   });
 
   it("shows the state line on the wall, but never a switch or why there is none", async () => {
     const courts = [
       darkCourt({ last: command() }),
-      { ...litCourt({ can_switch_off: false, cannot_reason: "This box can't take an off." }), court_id: "c3", court_number: 3, name: "Court 3" },
+      { ...litCourt({ can_switch_off: false, cannot_reason: "box_cannot_switch_off" }), court_id: "c3", court_number: 3, name: "Court 3" },
     ];
     stubFetch(routes(boardFixture({ courts })));
     renderPage(<ControlBoardPage />);
@@ -295,6 +331,6 @@ describe("what the tile says about a switch", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Wall view" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: /Switch on…/ })).not.toBeInTheDocument());
     expect(screen.getByText("Sent — waiting for the box.")).toBeInTheDocument();
-    expect(screen.queryByText("This box can't take an off.")).not.toBeInTheDocument();
+    expect(screen.queryByText(/its firmware does not take the command/)).not.toBeInTheDocument();
   });
 });

@@ -92,6 +92,14 @@ describe("control board", () => {
     exact(only(ok(READER, "BoxBlock")), F.controlBoardBox());
   });
 
+  it("the court tile's remote switch block and its last command (device-api.md §15)", () => {
+    const REMOTE = "Services/CourtRemote.cs";
+    exact(serverDictionaryKeys(REMOTE, "Block"), F.controlBoardRemote());
+    // `last` is a second dictionary nested in the first: every key written after `["last"] =`.
+    const tail = serverBody(REMOTE, "Block").split(/\["last"\]\s*=/)[1] ?? "";
+    exact([...tail.matchAll(/\["(\w+)"\]\s*=/g)].map((m) => m[1]), F.controlBoardRemoteCommand());
+  });
+
   it("both stream tickets", () => {
     exact(only(ok(FILE, "MintTicket")), F.streamTicket());
     exact(only(ok("Endpoints/AdminMonitoringEndpoints.cs", "MintTicket")), F.streamTicket());
