@@ -399,18 +399,23 @@ int32_t Reconciler::paidSeconds(const Snapshot& snap, uint8_t relay, uint32_t no
 }
 
 void Reconciler::memberReleased(uint8_t relay, const Snapshot& snap, uint32_t nowMs) {
+  const char* ref = "";
+  for (uint8_t i = 0U; i < snap.count; ++i) {
+    if (snap.courts[i].relay == relay) {
+      ref = snap.courts[i].ref;
+    }
+  }
+  suppress(relay, ref, nowMs);
+}
+
+void Reconciler::suppress(uint8_t relay, const char* ref, uint32_t nowMs) {
   if (relay >= kSnapshotRelays) {
     return;
   }
   suppressed_[relay] = true;
   suppressAtMs_[relay] = nowMs;
-  suppressRef_[relay][0] = '\0';
-  for (uint8_t i = 0U; i < snap.count; ++i) {
-    if (snap.courts[i].relay == relay) {
-      strncpy(suppressRef_[relay], snap.courts[i].ref, sizeof(suppressRef_[relay]) - 1U);
-      suppressRef_[relay][8] = '\0';
-    }
-  }
+  strncpy(suppressRef_[relay], ref, sizeof(suppressRef_[relay]) - 1U);
+  suppressRef_[relay][8] = '\0';
 }
 
 namespace {

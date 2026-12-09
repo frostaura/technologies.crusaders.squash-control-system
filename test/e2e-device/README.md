@@ -34,7 +34,7 @@ The Pi's drivers themselves (GPIO, I2C, UART) are `test_pi_hal`'s, in the host s
 
 | Step | Assertion, in one line |
 |---|---|
-| PI-1 | the binary boots as 4.0.0 from power-on and paints its own landing; the box registers itself on its first heartbeat under its MAC on `[1,2,3,4]`, reporting 4.0.0 for both halves, the v3 capabilities and the relay half's own `mega` report; the admin acknowledges it (named, courts confirmed) |
+| PI-1 | the binary boots as 4.1.0 from power-on and paints its own landing; the box registers itself on its first heartbeat under its MAC on `[1,2,3,4]`, reporting 4.1.0 for both halves, the v3 capabilities and the relay half's own `mega` report; the admin acknowledges it (named, courts confirmed) |
 | PI-2 | a booked member's QR lights court 3 (relay C) at pin level HIGH, nothing else moves, the glass greets them by name, and the server records `court.lights_on` online in their name |
 | PI-3 | a member with no booking scans, is asked to pick a court, presses court B then the first duration key, court 2 lights, and they paid exactly 15 minutes |
 | PI-4 | the API is stopped; a booked member's QR lights court 1 from the box's cached roster |

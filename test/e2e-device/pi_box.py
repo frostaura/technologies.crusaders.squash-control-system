@@ -240,8 +240,8 @@ class Run:
         mark = self.box.mark()
         self.box.start()
         banner = self.box.expect(lambda l: l.startswith("[pi] Crusaders court box"), 5, "banner", mark)
-        REPORT.check("PI-1", "the binary boots as court box 4.0.0 on virtual hardware, from power-on",
-                     "4.0.0" in banner and "VIRTUAL" in banner and "power_on" in banner, banner)
+        REPORT.check("PI-1", "the binary boots as court box 4.1.0 on virtual hardware, from power-on",
+                     "4.1.0" in banner and "VIRTUAL" in banner and "power_on" in banner, banner)
         self.box.expect_glass(lambda f: glass_has(f, "SCAN YOUR QR"), 10, "the landing (SCAN YOUR QR)")
         REPORT.check("PI-1", "the relay half paints its own landing (SCAN YOUR QR) before the bridge has said a word", True)
         deadline = time.time() + 20
@@ -254,8 +254,8 @@ class Run:
         REPORT.check("PI-1", "the box appears on the admin Devices list by itself, under its MAC, on [1,2,3,4]",
                      len(rows) == 1 and row.get("auto_registered") is True and row.get("court_numbers") == [1, 2, 3, 4],
                      f"row={ {k: row.get(k) for k in ('device_code', 'court_numbers', 'auto_registered')} }")
-        REPORT.check("PI-1", "it reports firmware 4.0.0 for both halves (running_version and mega_version)",
-                     row.get("running_version") == "4.0.0" and row.get("mega_version") == "4.0.0",
+        REPORT.check("PI-1", "it reports firmware 4.1.0 for both halves (running_version and mega_version)",
+                     row.get("running_version") == "4.1.0" and row.get("mega_version") == "4.1.0",
                      f"running={row.get('running_version')} mega={row.get('mega_version')}")
         REPORT.check("PI-1", "it reports the v3 lifeline capabilities the ESP bridge 3.1.0 did (hb:3, key:1, net:1, lcd:2)",
                      {"hb:3", "key:1", "net:1", "lcd:2"} <= set(row.get("capabilities") or []), f"caps={row.get('capabilities')}")

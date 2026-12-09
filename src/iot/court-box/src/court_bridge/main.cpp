@@ -96,6 +96,7 @@
 #include "bridgelogic/AuthPolicy.h"
 #include "bridgelogic/BootId.h"
 #include "bridgelogic/CallBudget.h"
+#include "bridgelogic/CfgDrain.h"
 #include "bridgelogic/EventDrain.h"
 #include "bridgelogic/Extend.h"
 #include "bridgelogic/FaultLog.h"
@@ -106,6 +107,7 @@
 #include "bridgelogic/OnRetry.h"
 #include "bridgelogic/Persist.h"
 #include "bridgelogic/Relight.h"
+#include "bridgelogic/RemoteOff.h"
 #include "bridgelogic/RestorePlan.h"
 #include "bridgelogic/ScanFlow.h"
 #include "bridgelogic/ScanMemory.h"
@@ -463,13 +465,25 @@ bridgelogic::Reconciler gReconciler;
 
 /// A reconcile whose `!WANT` could not be queued (bridge 3.1.1). onMegaBoot sends
 /// the Mega its settings BEFORE any relay frame — the drive level must be right
-/// before a relay is driven — and those `!CFG`s can take every acknowledged-
+/// before a relay is driven — and those `!CFG`s could take every acknowledged-
 /// command slot MegaTx has. The `!WANT` behind them was refused, the reconciler
 /// had already counted the attempt, and a court the snapshot owed stayed dark
 /// for the 60 s relight pace plus a heartbeat, where device-api.md §4 promises
 /// "within seconds of `!BOOT`". Now it is owed, and goes as soon as a slot frees
-/// (the `!CFG` acknowledgements, well under a second).
+/// (the `!CFG` acknowledgements, well under a second). Since 3.2.0 the `!CFG`s
+/// leave slots free themselves (gCfgDrain); this still covers a `!WANT` that
+/// meets slots full of member frames.
 bool gWantOwed = false;
+
+/// The `!CFG` set still to be queued (bridge 3.2.0): owed whole by
+/// sendMegaSettings and drained as acknowledged-command slots free, never into
+/// the slots a member's `!ON` / `!AUTH` / `!OFF` needs (bridgelogic/CfgDrain.h).
+bridgelogic::CfgDrain gCfgDrain;
+
+/// Switching a court off from the console (bridge 3.2.0, device-api.md §15.2):
+/// the ref each relay was lit for, the last eight commands handled, and the
+/// acknowledgements the next request carries in `lights_off_done`.
+bridgelogic::RemoteOff gRemoteOff;
 
 /// The Mega's settings as the last answer had them (hardware first), and the
 /// names that answer could not be read, for the next heartbeat's `drift`.
@@ -1359,6 +1373,7 @@ void releaseCourt(uint8_t court, uint32_t heldMs, uint32_t nowMs, eventq::Cause 
   gHeld[court] = bridgelogic::HeldState{nowMs, false};
   gRelight.onRelease(court);
   gOnlineGrants.released(court);
+  gRemoteOff.released(court);
   // Only THIS court's retry. Clearing unconditionally meant court A's timer
   // expiring inside the 1.5 s window threw away the retry court B's grant was
   // waiting on — and A's coil switching is a plausible cause of B's CRC failure
@@ -1368,17 +1383,33 @@ void releaseCourt(uint8_t court, uint32_t heldMs, uint32_t nowMs, eventq::Cause 
 
 // --- v3: the Mega's settings, the landing figures and the reconcile ----------
 
-/// The whole `!CFG` set — hardware first, KEYS from the button map — on every
-/// Mega boot, every revival and every accepted heartbeat. Idempotent.
+/// Queues the owed `!CFG`s, in set order, while acknowledged-command slots stay
+/// free for a member's frames (bridgelogic::CfgDrain). One that cannot be
+/// queued — the Mega not yet heard, the queue full — stays owed for the next
+/// pass; it is not a dropped relay command and is not counted as one (bridge
+/// 3.2.0: seventeen sent at once against eight slots was nine false
+/// `relay_cmd_dropped` a beat, and a member's `!ON` refused in that instant).
+/// Out of line so its Frame stays out of its callers' frames.
+__attribute__((noinline)) void drainMegaSettings() {
+  uint8_t index = 0U;
+  while (gCfgDrain.next(gTx.pendingCount(), index)) {
+    if (!sendToMega(proto::Frame::cfg(0U, gMegaCfg.items[index].key, gMegaCfg.items[index].value))) {
+      return;
+    }
+    gCfgDrain.sent(index);
+  }
+}
+
+/// The whole `!CFG` set — hardware first, KEYS from the button map — owed on
+/// every Mega boot, every revival and every accepted heartbeat, and queued as
+/// far as the slots allow; the rest go from pumpMegaV3 as the Mega acknowledges.
+/// Idempotent.
 void sendMegaSettings() {
   bridgelogic::setCfg(gMegaCfg, "KEYS", bridgelogic::keysFromButtonMap(gButtons));
   bridgelogic::setCfg(gMegaCfg, "HINT", static_cast<uint16_t>(gLcdSettings.hintMs / 1000UL));
   bridgelogic::setCfg(gMegaCfg, "SCANH", static_cast<uint16_t>(gLcdSettings.revertMs / 1000UL));
-  for (uint8_t i = 0U; i < gMegaCfg.count; ++i) {
-    if (!sendToMega(proto::Frame::cfg(0U, gMegaCfg.items[i].key, gMegaCfg.items[i].value))) {
-      gFaults.note(bridgelogic::Fault::RelayCmdDropped, gClock.nowMs());
-    }
-  }
+  gCfgDrain.oweAll(gMegaCfg.count);
+  drainMegaSettings();
 }
 
 /// `!LAND`: the paid seconds of every relay as the aged snapshot has them.
@@ -1423,6 +1454,7 @@ void reconcileNow(uint32_t nowMs, bool force) {
             memcpy(gRelit[gRelitCount].ref, gSnapshot.courts[c].ref, sizeof(gRelit[gRelitCount].ref));
           }
         }
+        gRemoteOff.lit(i, gRelit[gRelitCount].ref);
         ++gRelitCount;
       }
     }
@@ -2410,8 +2442,9 @@ void applyRestore(const char* body, size_t len, uint32_t nowMs) {
 void fillHeartbeatV3(devlink::HeartbeatV3& v3) {
   // Bridge 3.1.0 names the lifeline: key rotation and network changes are real
   // in this image (device-api.md §1), so the server may rotate keys and move
-  // the box.
-  v3.caps = devlink::kCapCodes | devlink::kCapHb3 | devlink::kCapLcd2 | devlink::kCapKey | devlink::kCapNet;
+  // the box. Bridge 3.2.0 names `rc:1`: it obeys `lights_off` (§15.2).
+  v3.caps = devlink::kCapCodes | devlink::kCapHb3 | devlink::kCapLcd2 | devlink::kCapKey | devlink::kCapNet |
+            devlink::kCapRc;
   v3.megaVersion = gMegaVersion[0] != '\0' ? gMegaVersion : nullptr;
   v3.netReported = true;
   v3.netVer = gNet.version();
@@ -2421,6 +2454,8 @@ void fillHeartbeatV3(devlink::HeartbeatV3& v3) {
   v3.lcdLayout = gTx.ackedLayout() < 0 ? nullptr : (gTx.ackedLayout() == 1 ? "expanded" : "compact");
   v3.relight = gRelitCount > 0U ? gRelit : nullptr;
   v3.relightCount = gRelitCount;
+  v3.lightsOffDone = gRemoteOff.doneCount() > 0U ? gRemoteOff.done() : nullptr;
+  v3.lightsOffDoneCount = gRemoteOff.doneCount();
   v3.mega = gMegaHeard ? &gMegaReport : nullptr;
   // The keys of the previous answer this box could not read (§11.2).
   for (uint8_t i = 0U; i < gDrift.count; ++i) {
@@ -2524,6 +2559,52 @@ void adoptSnapshot(const char* response, size_t responseLen, bool whole, uint32_
   }
 }
 
+/// One console switch-off the box decided is `off`: the `!OFF` through the
+/// normal Mega path, the ref suppressed so the reconcile cannot re-light it
+/// while a snapshot still lists it (§4), and the release queued with cause
+/// `admin`. False when the `!OFF` could not be queued: the command is then not
+/// handled, and the server re-sends it on the next beat.
+bool switchOffForConsole(const bridgelogic::OffCommand& c, uint32_t nowMs) {
+  if (!sendToMega(proto::Frame::off(static_cast<proto::Court>(c.relay)))) {
+    return false;
+  }
+  // The ref the box lit it for when the console named none (`-`); copied by
+  // suppress() before releaseCourt forgets it.
+  gReconciler.suppress(c.relay, c.ref[0] != '\0' ? c.ref : gRemoteOff.litRef(c.relay), nowMs);
+  if (gHeld[c.relay].held) {
+    // Before the Mega's own `!EVT,OFF` comes back: it then finds the court
+    // dark in this half's books and is not a second (member) release.
+    releaseCourt(c.relay, tb::since(nowMs, gHeld[c.relay].sinceMs), nowMs, eventq::Cause::Admin);
+  }
+  return true;
+}
+
+/// `lights_off` (device-api.md §15.2, `rc:1`), from a complete accepted answer:
+/// each command not handled before is decided against what this half holds lit
+/// and the ref it was lit for, and every handled one — new or re-sent — is
+/// acknowledged in the next request's `lights_off_done`.
+__attribute__((noinline)) void adoptLightsOff(const char* response, size_t responseLen, uint32_t nowMs) {
+  uint8_t held = 0U;
+  for (uint8_t i = 0U; i < bridgelogic::kStateCourts; ++i) {
+    held = static_cast<uint8_t>(held | (gHeld[i].held ? (1U << i) : 0U));
+  }
+  gRemoteOff.observe(gSnapshot, held);
+  if (gRemoteOff.read(response, responseLen) == bridgelogic::ReadResult::Unreadable) {
+    gDrift.add("lights_off");
+  }
+  for (uint8_t i = 0U; i < gRemoteOff.count(); ++i) {
+    const bridgelogic::OffCommand& c = gRemoteOff.command(i);
+    devlink::OffResult result = devlink::OffResult::Dark;
+    if (!gRemoteOff.handledBefore(c.id, result)) {
+      result = gRemoteOff.decide(c, courtLit(c.relay, nowMs));
+      if (result == devlink::OffResult::Off && !switchOffForConsole(c, nowMs)) {
+        continue;
+      }
+    }
+    gRemoteOff.handled(c.id, result);
+  }
+}
+
 void pumpHeartbeat(uint32_t nowMs) {
   if (!gHeartbeat.expired(nowMs)) {
     return;
@@ -2586,6 +2667,7 @@ void pumpHeartbeat(uint32_t nowMs) {
 
   // Accepted: what this beat reported has been heard.
   gRelitCount = 0U;
+  gRemoteOff.heard();
   gDrift.clear();
   gRestoreReported = true;
   gStall.reset(gClock.nowMs());
@@ -2629,6 +2711,9 @@ void pumpHeartbeat(uint32_t nowMs) {
     // at the top of a later pass.
     gBody.accepted(gSnapshot, bridgeplat::epochNow(settledAt), settledAt);
     settleProvisional(settledAt);
+    // After the snapshot (which names the ref each held relay is lit for) and
+    // before the reconcile (which must find a switched-off relay suppressed).
+    adoptLightsOff(response, responseLen, settledAt);
   }
 
   // The Mega: its settings, the court numbers, the status row, the landing's
@@ -2679,6 +2764,9 @@ __attribute__((noinline)) void pumpMegaV3(uint32_t nowMs) {
   gTx.pump(gMega, nowMs);
   if (gWantOwed && gTx.pendingCount() < bridgelogic::MegaTx::kPendingSlots) {
     reconcileNow(nowMs, true);
+  }
+  if (gCfgDrain.owed()) {
+    drainMegaSettings();
   }
   bridgelogic::UnackedFrame lost;
   while (gTx.takeUnacked(lost)) {
