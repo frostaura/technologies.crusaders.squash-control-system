@@ -32,9 +32,9 @@
 // booking is gone from the snapshot and from /activate, so nothing re-lights it
 // for that ref — persisting the ring would buy nothing a flash write is worth.
 //
-// No Arduino headers, no heap. Host-tested in test_bridgelogic from §15's
-// grammar (repoint at the `http/` `v3-heartbeat-response-lights-off` and
-// `v3-heartbeat-request-lights-off-done` vectors when they land).
+// No Arduino headers, no heap. Host-tested in test_bridgelogic against §15's
+// grammar and the `http/` `v3-heartbeat-response-lights-off` and
+// `v3-heartbeat-request-lights-off-done` vectors.
 
 #ifndef CRUSADERS_BRIDGELOGIC_REMOTEOFF_H
 #define CRUSADERS_BRIDGELOGIC_REMOTEOFF_H

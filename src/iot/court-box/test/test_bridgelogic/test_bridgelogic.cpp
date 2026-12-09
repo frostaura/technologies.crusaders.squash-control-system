@@ -1635,6 +1635,10 @@ const char* const kBoundHttpVectors[] = {
     "v3-activate-response-play-remaining",
     "v3-heartbeat-response-hardware",
     "v3-heartbeat-response-lifeline-only",
+    // Switching a court from the console (device-api.md §15.2).
+    "v3-heartbeat-response-lights-off",
+    "v3-heartbeat-request-lights-off-done",
+    "v3-events-request-release-cause-admin",
 };
 
 bool isBound(const char* id) {
@@ -4542,6 +4546,27 @@ void test_corpus_v3_heartbeat_requests_render_byte_for_byte() {
     v.driftCount = 8U;
     expectHeartbeat("v3-heartbeat-request-widest", "999.999.999", 4294967295ULL, four, 4U, true, v);
   }
+  {
+    // §15.2: a 3.2.0 box that names rc:1 answers every console off it handled.
+    const devlink::RelayState one[1] = {{2U, 600U}};
+    devlink::LightsOffDone done[3];
+    done[0].cmd = 0x5d1c0a7eU;
+    done[0].result = devlink::OffResult::Off;
+    done[1].cmd = 0xa07b3c11U;
+    done[1].result = devlink::OffResult::Dark;
+    done[2].cmd = 0xc3e9f0b2U;
+    done[2].result = devlink::OffResult::Stale;
+    devlink::HeartbeatV3 v = v3Base();
+    v.caps = static_cast<uint8_t>(v.caps | devlink::kCapRc);
+    v.megaVersion = "3.0.0";
+    v.netReported = true;
+    v.netVer = 4U;
+    v.netSrc = "server";
+    v.lcdLayout = "compact";
+    v.lightsOffDone = done;
+    v.lightsOffDoneCount = 3U;
+    expectHeartbeat("v3-heartbeat-request-lights-off-done", "3.0.0", 86400000ULL, one, 1U, true, v);
+  }
 }
 
 void test_corpus_v3_a_release_says_why_the_relay_opened() {
@@ -4571,10 +4596,10 @@ void test_corpus_v3_a_release_says_why_the_relay_opened() {
 
 // --- switching a court off from the console (bridge 3.2.0, device-api.md §15.2) ---
 //
-// Written from §15's grammar. When the backend's `http/` vectors land
-// (`v3-heartbeat-response-lights-off`, `v3-heartbeat-request-lights-off-done`, and
-// the `admin` case of `v3-events-request-release-cause`), bind their ids in
-// kBoundHttpVectors and point the bodies below at responseVector()/requestVector().
+// The grammar tests below are written from §15; the `http/` vectors
+// (`v3-heartbeat-response-lights-off`, `v3-heartbeat-request-lights-off-done`,
+// `v3-events-request-release-cause-admin`) are bound in kBoundHttpVectors and
+// executed byte for byte by the corpus tests beside them.
 
 void test_v3_lights_off_is_read_by_its_first_three_fields_and_tolerantly() {
   bridgelogic::RemoteOff off;
@@ -4748,17 +4773,57 @@ void test_v3_the_widest_request_still_fits_with_four_acknowledgements_and_rc() {
 
 void test_v3_an_admin_switch_off_is_released_with_cause_admin() {
   loadHttpCorpus();
+  char expected[512] = {};
+  const size_t n = bodyOf(requestVector("v3-events-request-release-cause-admin"), expected, sizeof(expected));
   eventq::Event e;
-  e.seq = 42U;
+  e.seq = 43U;
   e.uptimeMs = 86490000UL;
   e.kind = eventq::Kind::Release;
-  e.court = 1U;
+  e.court = 0U;
   e.durationMs = 1260000UL;
   e.cause = eventq::Cause::Admin;
   char rendered[devlink::kEventBodyCap] = {};
-  TEST_ASSERT_TRUE(
-      devlink::renderEventBody(rendered, sizeof(rendered), corpusMac(), 2596069104UL, 86500000ULL, e) > 0U);
-  TEST_ASSERT_NOT_NULL(strstr(rendered, "\"cause\":\"admin\""));
+  const size_t len =
+      devlink::renderEventBody(rendered, sizeof(rendered), corpusMac(), 2596069104UL, 86500000ULL, e);
+  TEST_ASSERT_EQUAL_STRING(expected, rendered);
+  TEST_ASSERT_EQUAL_size_t(n, len);
+}
+
+void test_corpus_v3_lights_off_is_read_from_its_vector() {
+  loadHttpCorpus();
+  char body[bridgelogic::kHeartbeatResponseCap + 1U] = {};
+  const size_t n = bodyOf(responseVector("v3-heartbeat-response-lights-off"), body, sizeof(body));
+  TEST_ASSERT_TRUE(devapi::json::isCompleteObject(body, n));
+  bridgelogic::RemoteOff off;
+  TEST_ASSERT_TRUE(off.read(body, n) == bridgelogic::ReadResult::Adopted);
+  TEST_ASSERT_EQUAL_UINT8(2U, off.count());
+  TEST_ASSERT_EQUAL_HEX32(0x5d1c0a7eU, off.command(0U).id);
+  TEST_ASSERT_EQUAL_UINT8(0U, off.command(0U).relay);
+  TEST_ASSERT_EQUAL_STRING("3fa85f64", off.command(0U).ref);
+  TEST_ASSERT_EQUAL_HEX32(0xa07b3c11U, off.command(1U).id);
+  TEST_ASSERT_EQUAL_UINT8(3U, off.command(1U).relay);
+  TEST_ASSERT_EQUAL_STRING("", off.command(1U).ref);
+  // The same answer already lists relay 0 dark: the snapshot never switches it
+  // off, and it owes it nothing either.
+  bridgelogic::Snapshot snap;
+  TEST_ASSERT_TRUE(bridgelogic::readSnapshot(body, n, snap, 0U) == bridgelogic::ReadResult::Adopted);
+  TEST_ASSERT_EQUAL_UINT8(4U, snap.count);
+  TEST_ASSERT_FALSE(snap.courts[0].lit);
+  TEST_ASSERT_TRUE(snap.courts[2].lit);
+  TEST_ASSERT_EQUAL_STRING("9c1d0e22", snap.courts[2].ref);
+  bridgelogic::Drift drift;
+  bridgelogic::MegaConfig cfg;
+  bridgelogic::readMegaConfig(body, n, bridgelogic::defaultMegaConfig(), cfg, drift);
+  TEST_ASSERT_EQUAL_UINT8(0U, drift.count);
+  // Lit for 3fa85f64 when the admin pressed OFF: off. The ref-less element on a
+  // relay this half holds lit for anybody: off too.
+  bridgelogic::Snapshot before = snap;
+  before.courts[0].lit = true;
+  strcpy(before.courts[0].ref, "3fa85f64");
+  off.observe(before, 0x01U);
+  TEST_ASSERT_TRUE(off.decide(off.command(0U), true) == devlink::OffResult::Off);
+  TEST_ASSERT_TRUE(off.decide(off.command(1U), true) == devlink::OffResult::Off);
+  TEST_ASSERT_TRUE(off.decide(off.command(1U), false) == devlink::OffResult::Dark);
 }
 
 static char g_v3Body[bridgelogic::kHeartbeatResponseCap + 1U] = {};
@@ -5159,6 +5224,7 @@ int main(int, char**) {
   RUN_TEST(test_v3_lights_off_done_follows_relight_and_rc_is_named_last);
   RUN_TEST(test_v3_the_widest_request_still_fits_with_four_acknowledgements_and_rc);
   RUN_TEST(test_v3_an_admin_switch_off_is_released_with_cause_admin);
+  RUN_TEST(test_corpus_v3_lights_off_is_read_from_its_vector);
   RUN_TEST(test_corpus_v3_the_snapshot_and_its_settings_are_read_from_config_only);
   RUN_TEST(test_corpus_v3_display_and_hardware_settings_clamp_independently);
   RUN_TEST(test_a_fraction_or_exponent_in_a_mega_setting_is_drift_and_keeps_the_value);
