@@ -103,14 +103,30 @@ public static class CourtRemote
         return (now - c.IssuedAt).TotalSeconds > ExpirySeconds ? "not_confirmed" : "sent";
     }
 
-    /// <summary>The <c>remote</c> block on a Control board tile — the shape the console builds against.</summary>
-    public static Dictionary<string, object?> Block(RemoteAssessment a, CourtLightCommand? last, string? issuedByName, DateTimeOffset now)
+    /// <summary>
+    /// When the box confirmed a switch: an on, the beat whose <c>relay_state</c> had the relay closed;
+    /// an off, the beat that answered it <c>off</c> or <c>dark</c>. A <c>stale</c> answer confirmed
+    /// nothing, so it has no time here (its state says so).
+    /// </summary>
+    public static DateTimeOffset? ConfirmedAtOf(CourtLightCommand c)
+    {
+        if (c.Kind == CourtLightCommandKind.On) return c.ConfirmedAt;
+        return c.Result is ResultOff or ResultDark ? c.AckedAt : null;
+    }
+
+    /// <summary>
+    /// The <c>remote</c> block on a Control board tile — the shape the console builds against.
+    /// <c>max_minutes</c> is the longest on the endpoint accepts (<paramref name="maxMinutes"/>), so the
+    /// console never offers a length the server refuses.
+    /// </summary>
+    public static Dictionary<string, object?> Block(RemoteAssessment a, CourtLightCommand? last, string? issuedByName, int maxMinutes, DateTimeOffset now)
     {
         return new Dictionary<string, object?>
         {
             ["can_switch_on"] = a.CanSwitchOn,
             ["can_switch_off"] = a.CanSwitchOff,
             ["cannot_reason"] = a.CannotReason,
+            ["max_minutes"] = maxMinutes,
             ["last"] = last is null ? null : new Dictionary<string, object?>
             {
                 ["kind"] = last.Kind == CourtLightCommandKind.On ? "on" : "off",
@@ -118,6 +134,7 @@ public static class CourtRemote
                 ["issued_by_name"] = issuedByName,
                 ["reason"] = last.Reason,
                 ["state"] = StateOf(last, now),
+                ["confirmed_at"] = ConfirmedAtOf(last),
             },
         };
     }

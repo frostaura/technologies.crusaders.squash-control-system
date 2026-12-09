@@ -80,7 +80,7 @@ public sealed class LightsMismatchSweepTests(PostgresFixture pg) : IClassFixture
 {
     private const string Skipped = "Postgres not configured — set API_BOUNDARY_TEST_CONNECTION_STRING";
 
-    private static async Task ConfirmAsync(TestWebAppFactory factory, Guid tenantId, Guid courtId, LightState said, DateTimeOffset at)
+    private static async Task ConfirmAsync(TestWebAppFactory factory, Guid tenantId, Guid courtId, LightState said, DateTimeOffset at, Guid? litFor = null)
     {
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<MainframeDbContext>();
@@ -94,6 +94,7 @@ public sealed class LightsMismatchSweepTests(PostgresFixture pg) : IClassFixture
         row.OnSince = said == LightState.On ? at.ToUniversalTime() : null;
         row.ConfirmedAt = at.ToUniversalTime();
         row.ConfirmedState = said;
+        row.BookingId = litFor;
         row.LastEventAt = at.ToUniversalTime();
         row.UpdatedAt = at.ToUniversalTime();
         await db.SaveChangesAsync();
@@ -165,6 +166,74 @@ public sealed class LightsMismatchSweepTests(PostgresFixture pg) : IClassFixture
         Assert.Equal(DeviceErrorCodes.CheckedInLightsOff, filed.Code);
         Assert.Equal(1, filed.Court);
         Assert.Equal(DeviceErrorSeverity.Error, filed.Severity);
+    }
+
+    /// <summary>
+    /// A court lit in a booking's warm-up — inside the activation cue window, before StartsAt — is
+    /// lit FOR that booking (the light state's <c>BookingId</c>, the tile's <c>from_booking_id</c>):
+    /// not "lights on, nothing booked". The same light with no booking behind it still is.
+    /// </summary>
+    [SkippableFact]
+    public async Task A_court_lit_in_its_next_bookings_warm_up_is_not_lights_on_nothing_booked()
+    {
+        Skip.IfNot(pg.Available, Skipped);
+        var factory = pg.SharedHost;
+        var club = await ControlBoardClub.SeedAsync(factory, "lit-warm");
+        var now = DateTimeOffset.UtcNow;
+        var warm = await club.AddCourtAsync(factory, 1);
+        var stray = await club.AddCourtAsync(factory, 2);
+        await club.AddBoxAsync(factory, "box-warm", [1, 2], lastSeenAt: now.AddSeconds(-10));
+        var upcoming = await club.AddBookingAsync(factory, warm, now.AddMinutes(4), now.AddMinutes(49), club.MemberUserId, checkedInAt: now.AddMinutes(-11));
+        await ConfirmAsync(factory, club.TenantId, warm, LightState.On, now.AddMinutes(-10), litFor: upcoming);
+        await ConfirmAsync(factory, club.TenantId, stray, LightState.On, now.AddMinutes(-10));
+
+        await SweepAsync(factory, now);
+
+        var filed = Assert.Single(await FaultsAsync(factory, club.TenantId));
+        Assert.Equal(DeviceErrorCodes.LightsOnNothingBooked, filed.Code);
+        Assert.Equal(2, filed.Court);
+    }
+
+    /// <summary>
+    /// A console switch the box has not answered yet (device-api.md §15, under 120 s) files nothing
+    /// on its court, on or off — the court is changing on purpose. Once it expires unanswered, the
+    /// disagreement it leaves is a fault again.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(CourtLightCommandKind.Off)]
+    [InlineData(CourtLightCommandKind.On)]
+    public async Task A_pending_console_switch_files_nothing_until_it_expires(CourtLightCommandKind kind)
+    {
+        Skip.IfNot(pg.Available, Skipped);
+        var factory = pg.SharedHost;
+        var club = await ControlBoardClub.SeedAsync(factory, "lit-switch");
+        var now = DateTimeOffset.UtcNow;
+        var court = await club.AddCourtAsync(factory, 1);
+        var box = await club.AddBoxAsync(factory, "box-switch", [1], lastSeenAt: now.AddSeconds(-10));
+        await ConfirmAsync(factory, club.TenantId, court, LightState.On, now.AddMinutes(-30));
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<MainframeDbContext>();
+            db.CourtLightCommands.Add(new CourtLightCommand
+            {
+                TenantId = club.TenantId,
+                CourtId = court,
+                CourtNumber = 1,
+                DeviceId = box,
+                Relay = 0,
+                Kind = kind,
+                Reason = "test",
+                IssuedAt = now.AddSeconds(-30),
+                IssuedByUserId = club.AdminUserId,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await SweepAsync(factory, now);
+        Assert.Empty(await FaultsAsync(factory, club.TenantId));
+
+        await SweepAsync(factory, now.AddSeconds(CourtRemote.ExpirySeconds));
+        Assert.Equal(DeviceErrorCodes.LightsOnNothingBooked, Assert.Single(await FaultsAsync(factory, club.TenantId)).Code);
     }
 
     [SkippableFact]

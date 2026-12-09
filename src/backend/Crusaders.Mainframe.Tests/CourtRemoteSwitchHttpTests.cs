@@ -110,10 +110,15 @@ public sealed class CourtRemoteSwitchHttpTests(PostgresFixture pg) : IClassFixtu
         Assert.Equal(club.AdminId, change.ActorUserId);
         Assert.Equal(club.Courts[1], change.SubjectId);
 
-        Assert.Equal("sent", StateOf(await RemoteAsync(admin, 2)));
+        var sent = await RemoteAsync(admin, 2);
+        Assert.Equal("sent", StateOf(sent));
+        Assert.Equal(JsonValueKind.Null, sent.GetProperty("last").GetProperty("confirmed_at").ValueKind);
+        Assert.InRange(sent.GetProperty("max_minutes").GetInt32(), 30, RelayHardCap.Minutes);
         await BeatAsync(app, club, extra: new { relay_state = new[] { "1|1790" } });
         var remote = await RemoteAsync(admin, 2);
         Assert.Equal("confirmed", StateOf(remote));
+        var confirmedAt = remote.GetProperty("last").GetProperty("confirmed_at").GetDateTimeOffset();
+        Assert.True(confirmedAt > change.OccurredAt.AddSeconds(-1), $"confirmed_at {confirmedAt} is not after the switch");
         Assert.Equal("Ada Admin", remote.GetProperty("last").GetProperty("issued_by_name").GetString());
         Assert.Equal("Coaching clinic", remote.GetProperty("last").GetProperty("reason").GetString());
     }
@@ -201,6 +206,21 @@ public sealed class CourtRemoteSwitchHttpTests(PostgresFixture pg) : IClassFixtu
         Assert.Equal(CourtRemote.RestoreDisabled, remote.GetProperty("cannot_reason").GetString());
     }
 
+    /// <summary>The board's max_minutes is the bound the endpoint enforces: walk_up_max_minutes under the relay cap.</summary>
+    [SkippableFact]
+    public async Task The_board_offers_exactly_the_minutes_the_endpoint_accepts()
+    {
+        Skip.IfNot(pg.Available, MemberCodeHttpTests.Skipped);
+        await using var app = App();
+        var club = await MemberCodeClub.SeedAsync(app, "rcmax");
+        await club.SetAsync(app, "walk_up_max_minutes", 45);
+        var admin = Admin(app, club);
+
+        Assert.Equal(45, (await RemoteAsync(admin, 1)).GetProperty("max_minutes").GetInt32());
+        Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(admin, On(1), new { minutes = 46, reason = "x" })).Status);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(admin, On(1), new { minutes = 45, reason = "x" })).Status);
+    }
+
     /// <summary>1..walk_up_max_minutes (60 in the seed's defaults, under the relay cap), a reason, and a real court.</summary>
     [SkippableTheory]
     [InlineData(0, "Test", 1, HttpStatusCode.BadRequest, CourtRemote.MinutesOutOfRange)]
@@ -256,7 +276,9 @@ public sealed class CourtRemoteSwitchHttpTests(PostgresFixture pg) : IClassFixtu
         var answered = await BeatAsync(app, club, extra: new { lights_off_done = new[] { $"{cmd}|off" } });
         Assert.Null(LightsOff(answered));
         Assert.Null(LightsOff(await BeatAsync(app, club)));
-        Assert.Equal("confirmed", StateOf(await RemoteAsync(admin, 2)));
+        var answeredRemote = await RemoteAsync(admin, 2);
+        Assert.Equal("confirmed", StateOf(answeredRemote));
+        Assert.NotEqual(JsonValueKind.Null, answeredRemote.GetProperty("last").GetProperty("confirmed_at").ValueKind);
 
         Assert.Equal(balance, await club.BalanceAsync(app, club.Olga));
         var change = await club.ReadAsync(app, db => db.AdminChangeLogs.IgnoreQueryFilters()
@@ -327,7 +349,9 @@ public sealed class CourtRemoteSwitchHttpTests(PostgresFixture pg) : IClassFixtu
         Assert.Equal("sent", StateOf(await RemoteAsync(admin, 1)));
 
         Assert.Null(LightsOff(await BeatAsync(app, club, extra: new { lights_off_done = new[] { $"{cmd.ToUpperInvariant()}|stale" } })));
-        Assert.Equal("stale", StateOf(await RemoteAsync(admin, 1)));
+        var stale = await RemoteAsync(admin, 1);
+        Assert.Equal("stale", StateOf(stale));
+        Assert.Equal(JsonValueKind.Null, stale.GetProperty("last").GetProperty("confirmed_at").ValueKind);
     }
 
     /// <summary>

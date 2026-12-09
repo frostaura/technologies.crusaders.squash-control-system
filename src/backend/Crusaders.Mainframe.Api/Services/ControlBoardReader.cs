@@ -124,6 +124,9 @@ public sealed class ControlBoardReader
 
         /// <summary><c>activation_cue_window_minutes</c>, clamped — where "in play" starts (§3).</summary>
         public int CueMinutes { get; init; }
+
+        /// <summary>The longest console on the endpoint accepts: <c>walk_up_max_minutes</c> under the relay cap.</summary>
+        public int MaxMinutes { get; init; }
     }
 
     /// <summary>
@@ -201,6 +204,7 @@ public sealed class ControlBoardReader
             LastSwitch = lastSwitch,
             RestoreEnabled = BoxSettings.RelayRestoreEnabled(s),
             CueMinutes = BookingCodeWindow.CueMinutes(s),
+            MaxMinutes = Endpoints.DeviceExtendEndpoint.MaxMinutesFor(s),
         };
     }
 
@@ -226,7 +230,7 @@ public sealed class ControlBoardReader
             RestoreEnabled: data.RestoreEnabled,
             InUse: CourtRemote.InUse(onCourt, now, data.CueMinutes));
         var issuer = last is not null && data.People.TryGetValue(last.IssuedByUserId, out var person) ? person.Name : null;
-        return CourtRemote.Block(CourtRemote.Assess(facts), last, issuer, now);
+        return CourtRemote.Block(CourtRemote.Assess(facts), last, issuer, data.MaxMinutes, now);
     }
 
     private Dictionary<string, object?> Tile(

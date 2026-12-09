@@ -760,12 +760,18 @@ fits beside the widest v3 body with all 64 keys (4091 of 4096 bytes). The reques
 `lights_off_done` holds at most the eight commands the bridge remembers.
 
 **The Control board's read** (`GET /api/v1/admin/control-board`) carries, on every court tile,
-`remote: {can_switch_on, can_switch_off, cannot_reason, last}`. `cannot_reason` is the refusal code
-of the switch that applies — off for a lit court, on for a dark one — or null when it is available.
-`last` is the court's newest switch, `null` or `{kind: "on"|"off", issued_at, issued_by_name,
-reason, state}`, `state` one of `sent`, `confirmed` (on: a `relay_state` after `issued_at` with the
-relay closed; off: answered `off` or `dark`), `stale` (off answered `stale`) or `not_confirmed` (no
-such word within 120 s; a later answer still wins). A change to it is pushed on the board's live
+`remote: {can_switch_on, can_switch_off, cannot_reason, max_minutes, last}`. `cannot_reason` is the
+refusal code of the switch that applies — off for a lit court, on for a dark one — or null when it
+is available. `max_minutes` is the longest on the endpoint accepts (`walk_up_max_minutes` under the
+relay cap). `last` is the court's newest switch, `null` or `{kind: "on"|"off", issued_at,
+issued_by_name, reason, state, confirmed_at}`, `state` one of `sent`, `confirmed` (on: a
+`relay_state` after `issued_at` with the relay closed; off: answered `off` or `dark`), `stale` (off
+answered `stale`) or `not_confirmed` (no such word within 120 s; a later answer still wins), and
+`confirmed_at` the beat that confirmed it (null until then, and for `stale`).
+
+While a switch is `sent`, the BA-04 sweep (§4) files nothing on its court and clears nothing
+already open there; a court lit in its next booking's warm-up (the light state's booking is that
+upcoming booking) is not "lights on, nothing booked". A change to it is pushed on the board's live
 channel as a `court` delta `{court_id, court_number, remote}`. Every switch is a change-record row,
 `court.lights_switched_on` / `court.lights_switched_off`, with the reason.
 

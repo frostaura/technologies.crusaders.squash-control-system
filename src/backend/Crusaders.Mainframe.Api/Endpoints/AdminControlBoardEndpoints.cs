@@ -96,7 +96,7 @@ public static class AdminControlBoardEndpoints
         // must not be able to read the club's whole evening with it.
         if (!ctx.User.IsInRole("admin")) { ctx.Response.StatusCode = 403; return; }
 
-        var (reader, bus, tenant, settings, scopes) = services;
+        var (reader, bus, tenant, settings, scopes, _) = services;
         var s = await settings.GetAsync(ct);
         var topic = RealtimeTopic.ControlBoard(tenant.TenantId);
 
@@ -107,22 +107,16 @@ public static class AdminControlBoardEndpoints
         // is load-bearing — nothing abandoned, one waiter — and threading a second timer
         // through it is how the two defects its doc comment records came back.
         var resyncSeconds = RealtimeSettings.ResyncSeconds(s);
-        var snapshots = Task.Run(async () =>
-        {
-            try
+        var logger = services.Logs.CreateLogger(typeof(AdminControlBoardEndpoints));
+        var snapshots = Task.Run(() => ResyncLoopAsync(
+            async token =>
             {
-                while (!linked.Token.IsCancellationRequested)
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(resyncSeconds), linked.Token);
-                    using var scope = scopes.CreateScope();
-                    scope.ServiceProvider.GetRequiredService<ITenantContext>()
-                        .Set(tenant.TenantId, tenant.TenantSlug);
-                    var fresh = scope.ServiceProvider.GetRequiredService<ControlBoardReader>();
-                    bus.Publish(topic, Snapshot(await fresh.BuildAsync(linked.Token)));
-                }
-            }
-            catch (OperationCanceledException) { /* the stream closed */ }
-        }, linked.Token);
+                using var scope = scopes.CreateScope();
+                scope.ServiceProvider.GetRequiredService<ITenantContext>().Set(tenant.TenantId, tenant.TenantSlug);
+                return await scope.ServiceProvider.GetRequiredService<ControlBoardReader>().BuildAsync(token);
+            },
+            payload => bus.Publish(topic, Snapshot(payload)),
+            TimeSpan.FromSeconds(resyncSeconds), logger, linked.Token), linked.Token);
 
         // The role is re-asked before every frame, not only here: a demoted admin's open board
         // must stop, not run until the connection drops. See SseStream.RunAsync's guard.
@@ -133,6 +127,39 @@ public static class AdminControlBoardEndpoints
 
         await resync.CancelAsync();
         try { await snapshots; } catch (OperationCanceledException) { /* expected */ }
+    }
+
+    /// <summary>
+    /// The periodic snapshot loop: wait an interval, build, publish — until the stream closes.
+    ///
+    /// <para>
+    /// <b>A failed build is logged and tried again at the next interval, never the end of the
+    /// loop.</b> It used to catch cancellation only, so one transient failure — a database blip, a
+    /// connection pool exhausted for a moment — ended resyncs for that stream for good, and a wall
+    /// screen that had missed a delta stayed wrong for the rest of the evening with its connection
+    /// still open and looking live (a likely cause of the frozen board seen on the Pi).
+    /// </para>
+    /// </summary>
+    internal static async Task ResyncLoopAsync(
+        Func<CancellationToken, Task<Dictionary<string, object?>>> build, Action<Dictionary<string, object?>> publish,
+        TimeSpan interval, ILogger logger, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(interval, ct);
+                try
+                {
+                    publish(await build(ct));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogWarning(ex, "Control board resync failed; trying again in {Interval}", interval);
+                }
+            }
+        }
+        catch (OperationCanceledException) { /* the stream closed */ }
     }
 
     private static RealtimeMessage Snapshot(Dictionary<string, object?> payload)
@@ -157,4 +184,6 @@ public sealed record ControlBoardStreamServices(
     /// stays open for hours — so a snapshot built on the request's <c>DbContext</c> would be
     /// built on a context that was disposed at the first await.
     /// </summary>
-    IServiceScopeFactory Scopes);
+    IServiceScopeFactory Scopes,
+    /// <summary>Where a failed resync is reported before the loop tries again.</summary>
+    ILoggerFactory Logs);
