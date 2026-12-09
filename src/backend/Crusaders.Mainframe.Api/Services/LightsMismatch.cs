@@ -80,6 +80,15 @@ public static class LightsMismatch
             .Where(b => b.Status != BookingStatus.Cancelled && b.StartsAt <= now && b.EndsAt > now)
             .ToListAsync(ct);
         var boxes = await db.Devices.AsNoTracking().Where(d => d.Kind == DeviceKind.CourtBox).ToListAsync(ct);
+
+        // §15.2: a game the club switched off from the console is dark on purpose. An off issued
+        // after the booking's check-in ends it, so "checked in, lights off" is not a fault there.
+        var since = now.AddDays(-1);
+        var offs = await db.CourtLightCommands.AsNoTracking()
+            .Where(c => c.Kind == CourtLightCommandKind.Off && c.IssuedAt > since)
+            .Select(c => new { c.CourtId, c.IssuedAt })
+            .ToListAsync(ct);
+        current.RemoveAll(b => offs.Any(o => o.CourtId == b.CourtId && b.CheckedInAt is { } at && o.IssuedAt > at));
         var offlineAfter = HeartbeatCadence.OfflineAfterSeconds(settings.HeartbeatSeconds);
 
         var holding = new HashSet<(Guid Device, int Court, string Code)>();

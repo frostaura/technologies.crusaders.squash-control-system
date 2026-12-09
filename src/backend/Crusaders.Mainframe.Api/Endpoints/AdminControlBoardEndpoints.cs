@@ -10,11 +10,12 @@ namespace Crusaders.Mainframe.Api.Endpoints;
 /// The control board — GOAL item 10. One read, one ticket, one stream.
 ///
 /// <para>
-/// <b>It is a mirror, not a control panel.</b> There is no "turn the lights off" button here
-/// and there deliberately will not be one in this programme: the relay is driven by the box,
-/// the relay client is not even registered in the container, and adding an actuation control
-/// to a read model is how a wall screen becomes a way to switch off a court somebody is
-/// playing on.
+/// <b>It is a mirror, not a control panel.</b> Nothing on these routes actuates anything: the
+/// relay is driven by the box, and a read model that switched courts is how a wall screen
+/// becomes a way to switch off a court somebody is playing on. The console's switches
+/// (device-api.md §15, founder 2026-12-09) are their own POSTs in
+/// <see cref="AdminCourtLightsEndpoints"/>, each taking a reason and leaving a change-record row;
+/// this read only says, per court, whether they are available (<c>remote</c>).
 /// </para>
 /// </summary>
 public static class AdminControlBoardEndpoints

@@ -301,6 +301,9 @@ public static class DeviceCaps
     public const string Key1 = "key:1";
     public const string Net1 = "net:1";
 
+    /// <summary>§15.2: the box carries out an admin's <c>lights_off</c> and answers it in <c>lights_off_done</c>.</summary>
+    public const string Rc1 = "rc:1";
+
     public static bool Has(Device device, string cap) => device.Capabilities.Contains(cap);
 
     /// <summary>A gate is answered the v3 <c>gate</c> settings when it names either ESP capability, <c>key:1</c> or <c>net:1</c> (door-gate.md §14).</summary>

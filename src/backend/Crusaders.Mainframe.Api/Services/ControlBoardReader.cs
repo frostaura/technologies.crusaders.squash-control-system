@@ -9,11 +9,12 @@ namespace Crusaders.Mainframe.Api.Services;
 /// Assembles the control board — GOAL item 10's one read.
 ///
 /// <para>
-/// <b>Six queries, flat, and flat as the club grows.</b> This is a wall screen refreshing every
+/// <b>Seven queries, flat, and flat as the club grows.</b> This is a wall screen refreshing every
 /// few seconds on a league night; a projection derived per court on every request is the shape
 /// that melts a club's database at 18:00. Courts, light states, one day's bookings in one
-/// window, the memberships for the distinct user set, devices, and open-fault counts grouped by
-/// device — then <c>current</c> and <c>next</c> are picked in memory from the one booking list.
+/// window, the last console switch per court, the memberships for the distinct user set,
+/// devices, and open-fault counts grouped by device — then <c>current</c>, <c>next</c> and
+/// <c>remote</c> are picked in memory from those lists.
 /// The budget is pinned by a test, because a silent extra round trip is a cost nobody notices
 /// until the night it matters.
 /// </para>
@@ -22,10 +23,15 @@ namespace Crusaders.Mainframe.Api.Services;
 /// <b>Everything it cannot say, it says.</b> A light state the box has not confirmed is
 /// <c>stale</c> with an <c>as_of</c> beside it, so a tile reads "ON — but the box has not
 /// reported for six minutes" rather than an unqualified "ON". A board that has gone dark leaves
-/// the projection at <c>unknown</c> and the board prints unknown. This is a MIRROR, not a
-/// control panel: there is no "turn the lights off" button anywhere on it, because adding an
-/// actuation control to a read model is how a wall screen becomes a way to switch off a court
-/// somebody is playing on.
+/// the projection at <c>unknown</c> and the board prints unknown.
+/// </para>
+///
+/// <para>
+/// <b>The read stays a mirror; the switch is its own write.</b> Each tile's <c>remote</c> says
+/// whether the console may switch the court on or off (device-api.md §15, founder 2026-12-09) and
+/// what the last switch came to — computed by <see cref="CourtRemote.Assess"/>, the rule the two
+/// switch endpoints refuse by. Nothing on this read actuates anything: the switches are POSTs
+/// that take a reason and leave a row on the change record.
 /// </para>
 /// </summary>
 public sealed class ControlBoardReader
@@ -57,7 +63,7 @@ public sealed class ControlBoardReader
         var zone = ZoneOf(s.Timezone);
         var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
 
-        var data = await LoadAsync(now, ct);
+        var data = await LoadAsync(now, s, ct);
 
         var effective = HeartbeatCadence.Effective(s.HeartbeatSeconds);
         var offlineAfter = HeartbeatCadence.OfflineAfterSeconds(s.HeartbeatSeconds);
@@ -101,16 +107,41 @@ public sealed class ControlBoardReader
         };
     }
 
-    /// <summary>Everything the board needs, in six queries that do not grow with the club.</summary>
+    /// <summary>Everything the board needs, in seven queries that do not grow with the club.</summary>
     private sealed record Data(
         List<Court> Courts,
         Dictionary<Guid, CourtLightState> Lights,
         List<Booking> Bookings,
         Dictionary<Guid, (string Name, string? PhotoUrl)> People,
         List<Device> Devices,
-        Dictionary<Guid, Dictionary<DeviceErrorSeverity, int>> OpenErrors);
+        Dictionary<Guid, Dictionary<DeviceErrorSeverity, int>> OpenErrors)
+    {
+        /// <summary>The newest console switch per court (§15), for the tile's <c>remote.last</c>.</summary>
+        public Dictionary<Guid, CourtLightCommand> LastSwitch { get; init; } = [];
 
-    private async Task<Data> LoadAsync(DateTimeOffset now, CancellationToken ct)
+        /// <summary><c>relay_restore_enabled</c>: a club session is lit by the snapshot's reconcile or not at all.</summary>
+        public bool RestoreEnabled { get; init; }
+
+        /// <summary><c>activation_cue_window_minutes</c>, clamped — where "in play" starts (§3).</summary>
+        public int CueMinutes { get; init; }
+    }
+
+    /// <summary>
+    /// Each named court's <c>remote</c> block, from the same read the board makes — what the switch
+    /// endpoints answer with and push onto the live channel, so neither can describe a court
+    /// differently from the next snapshot.
+    /// </summary>
+    public async Task<Dictionary<Guid, (int Number, Dictionary<string, object?> Remote)>> RemoteBlocksAsync(
+        IReadOnlyCollection<Guid> courtIds, CancellationToken ct)
+    {
+        var now = _clock.GetUtcNow();
+        var data = await LoadAsync(now, await _settings.GetAsync(ct), ct);
+        return data.Courts
+            .Where(c => courtIds.Contains(c.Id))
+            .ToDictionary(c => c.Id, c => (c.CourtNumber, RemoteOf(c, data.Bookings.Where(b => b.CourtId == c.Id).ToList(), data, now)));
+    }
+
+    private async Task<Data> LoadAsync(DateTimeOffset now, TenantSettingsView s, CancellationToken ct)
     {
         // INACTIVE COURTS INCLUDED. A soft-deleted court still carries tonight's paid booking
         // — a member's money on a court that is on no screen is the defect, and this is the
@@ -132,9 +163,16 @@ public sealed class ControlBoardReader
             .OrderBy(b => b.StartsAt)
             .ToListAsync(ct);
 
+        // The newest switch per court, however old: "the last thing done to this court from here".
+        var lastSwitch = await _db.CourtLightCommands.AsNoTracking()
+            .GroupBy(c => c.CourtId)
+            .Select(g => g.OrderByDescending(c => c.IssuedAt).First())
+            .ToDictionaryAsync(c => c.CourtId, ct);
+
         var userIds = bookings
             .Select(b => b.UserId)
             .Concat(lights.Values.Select(l => l.CausedByUserId))
+            .Concat(lastSwitch.Values.Select(c => (Guid?)c.IssuedByUserId))
             .Where(id => id is not null && id != Guid.Empty)
             .Select(id => id!.Value)
             .Distinct()
@@ -158,7 +196,37 @@ public sealed class ControlBoardReader
             .GroupBy(c => c.DeviceId!.Value)
             .ToDictionary(g => g.Key, g => g.ToDictionary(c => c.Severity, c => c.Count));
 
-        return new Data(courts, lights, bookings, people, devices, openErrors);
+        return new Data(courts, lights, bookings, people, devices, openErrors)
+        {
+            LastSwitch = lastSwitch,
+            RestoreEnabled = BoxSettings.RelayRestoreEnabled(s),
+            CueMinutes = BookingCodeWindow.CueMinutes(s),
+        };
+    }
+
+    /// <summary>
+    /// The tile's <c>remote</c> block (device-api.md §15). "Lit" is the snapshot's in play — a
+    /// checked-in booking inside its cue window, not ended by a console off issued after its
+    /// check-in — or the box's own last word that the relay is closed. The endpoint decides from
+    /// the snapshot itself, which also knows a member's OFF; a tile can offer an off the endpoint
+    /// then answers <c>already_off</c>, never the other way round.
+    /// </summary>
+    private static Dictionary<string, object?> RemoteOf(Court court, List<Booking> onCourt, Data data, DateTimeOffset now)
+    {
+        data.Lights.TryGetValue(court.Id, out var light);
+        data.LastSwitch.TryGetValue(court.Id, out var last);
+        var cued = now.AddMinutes(data.CueMinutes);
+        var endedAt = last is { Kind: CourtLightCommandKind.Off } ? last.IssuedAt : (DateTimeOffset?)null;
+        var inPlay = onCourt.Any(b => b.CheckedInAt is { } checkedIn && b.Status != BookingStatus.Cancelled
+                                      && b.StartsAt <= cued && b.EndsAt > now && !(endedAt > checkedIn));
+        var facts = new RemoteFacts(
+            CourtRemote.BoxFor(data.Devices, court.CourtNumber),
+            Lit: inPlay || light?.ConfirmedState == LightState.On,
+            CourtActive: court.IsActive,
+            RestoreEnabled: data.RestoreEnabled,
+            InUse: CourtRemote.InUse(onCourt, now, data.CueMinutes));
+        var issuer = last is not null && data.People.TryGetValue(last.IssuedByUserId, out var person) ? person.Name : null;
+        return CourtRemote.Block(CourtRemote.Assess(facts), last, issuer, now);
     }
 
     private Dictionary<string, object?> Tile(
@@ -199,6 +267,9 @@ public sealed class ControlBoardReader
             // must warn about, not a choice the board may make silently.
             ["boxes_on_court"] = enabled.Count,
             ["other_boxes"] = enabled.Where(d => d.Id != device?.Id).Select(OtherBox).ToList(),
+
+            // §15: whether the console may switch this court, and what its last switch came to.
+            ["remote"] = RemoteOf(court, onThisCourt, data, now),
         };
     }
 

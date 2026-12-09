@@ -10,18 +10,29 @@ namespace Crusaders.Mainframe.Api.Endpoints;
 /// network — the two things that keep a board reachable with no cable. Each is null when the board
 /// is owed nothing, and each is keyed on THIS beat's capabilities. There is no firmware offer: the
 /// boards have no remote update (§7), so the answer never carries <c>ota</c>.
+///
+/// <para>
+/// <b><c>lights_off</c> travels with them (§15.2)</b>, though it is not what keeps a board
+/// reachable: an admin's off is the one transient key whose loss leaves a court lit that the club
+/// has ended, so it gets the lifeline's guarantees — never shed for member-code keys, and carried by
+/// the lifeline-only body when nothing else fits.
+/// </para>
 /// </summary>
 public sealed record DeviceLifeline(JsonObject? KeyNext, JsonObject? Net)
 {
     public static readonly DeviceLifeline None = new(null, null);
 
-    public bool Any => KeyNext is not null || Net is not null;
+    /// <summary>§15.2: the admin offs this <c>rc:1</c> box is owed, <c>"&lt;cmd&gt;|&lt;relay&gt;|&lt;ref&gt;"</c>; null when none.</summary>
+    public IReadOnlyList<string>? LightsOff { get; init; }
 
-    /// <summary>Appends the objects present, in the wire's order: <c>key_next</c>, <c>net</c> (§3).</summary>
+    public bool Any => KeyNext is not null || Net is not null || LightsOff is not null;
+
+    /// <summary>Appends the objects present, in the wire's order: <c>key_next</c>, <c>net</c>, <c>lights_off</c> (§3, §15.2).</summary>
     public void WriteTo(IDictionary<string, object?> body)
     {
         if (KeyNext is not null) body["key_next"] = KeyNext;
         if (Net is not null) body["net"] = Net;
+        if (LightsOff is not null) body["lights_off"] = LightsOff;
     }
 
     /// <summary>The <c>key_next</c> object in the wire's key order.</summary>

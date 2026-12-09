@@ -61,6 +61,7 @@ v3 response field on the caps of **this** request:
 | `lcd:2` | the Mega renders both layouts (court box) | `lcd_layout`, `lcd_marquee_enabled` mean something |
 | `key:1` | key rotation (§6) | `key_next` |
 | `net:1` | network changes (§8) | `net` |
+| `rc:1` | carries out a console off (§15.2) | `lights_off` |
 
 - **A 2.x box (bridge 2.3.0) or a 1.x gate on a v3 server** names at most `codes:m1` and is
   answered **byte for byte as before**: no new key, the 2048-byte court-box contract, `relays` for
@@ -411,8 +412,8 @@ contract constant and not a tenant setting.
   `!EXT` relighting from the uncapped field, falling back to `granted_seconds` when it is absent. A
   105-minute booking activated online went dark at minute 90 (FSF-05). Pinned:
   `v3-activate-response-play-remaining`.
-- **Release events carry `cause`**: `member`, `autooff`, `cap`, `mega_reset` or `reconcile`; absent
-  reads as `member` (every 2.x box). §3 says what the snapshot does with it. Pinned:
+- **Release events carry `cause`**: `member`, `autooff`, `cap`, `mega_reset`, `reconcile` or
+  (§15.2) `admin`; absent reads as `member` (every 2.x box). §3 says what the snapshot does with it. Pinned:
   `v3-events-request-release-cause`.
 - **An implausible release never pairs.** A release whose `duration_ms` exceeds the longest a relay
   can stay closed (`relay_authorisation_cap_minutes` at its upper bound, 720 minutes, plus a
@@ -678,7 +679,9 @@ SDK, lwIP and libc objects, as the analysis's `stackan.py` did.
 - **No remote "switch a court off" in v3.** The Mega already obeys `!OFF`, so the capability can be
   added later by a server change and a bridge flash alone, with no Mega change; it is not on the
   founder's list, and an off authority on the heartbeat is the one thing a dropped or replayed
-  response must never be able to exercise. Deferred, not rejected (FA-9, BA-27).
+  response must never be able to exercise. Deferred, not rejected (FA-9, BA-27). **Since taken up by §15**
+  (2026-12-09), as a command that names its ref, expires after 120 s and is executed once per id —
+  so a replayed or stale response cannot switch off a game it was not about.
 - **No admin-signed configuration QR at the door** (DG-1 c). A gate the server cannot reach is
   re-pointed by a cable flash; a long-line scanner path would be a second parser on a board with no
   screen.
@@ -700,10 +703,17 @@ Every switch is attributed (who, when, why) in the change record and on the cour
 - Creates a **club session**: a booking on that court from **now** for `minutes`, charged to
   nobody, **checked in at creation** (so it is never a no-show and is in the snapshot at once),
   its label the reason. `minutes` is 1..`walk_up_max_minutes` (never above the relay cap, BD-12).
-- Refused when anything is in play on that court now (`court_in_use`), or a booking starts inside
-  the requested window (`would_overlap`, with the minutes that would fit), or no acknowledged box
-  drives the court (`court_not_on_device`), or `relay_restore_enabled` is false (`restore_disabled`:
-  the box would never light it).
+  It is stored as a club hold (an `AdminBlock` row, shown on the grid as a hold named by the
+  reason); a **checked-in** hold is the one kind of hold the snapshot lists, with kind `b`.
+- Refused when anything is in play on that court now, or the box last reported it lit
+  (`court_in_use`), or a booking starts inside the requested window (`would_overlap`, with
+  `max_minutes`: the minutes that would fit), or no acknowledged, enabled box drives the court
+  (`court_not_on_device`), or the court is deactivated (`court_inactive`), or
+  `relay_restore_enabled` is false (`restore_disabled`: the box would never light it) — all 409.
+  A missing reason is 400 `reason_required` (over 128 characters, `reason_too_long`), minutes out
+  of range 400 `minutes_out_of_range` with `max_minutes`, an unknown court number 404
+  `court_not_found`. The answer is 200 `{court_id, court_number, command, booking_id, remote}`,
+  `remote` being the court's Control board block below.
 - **No firmware change.** §4's reconcile owes light to a snapshot entry; the box lights the court
   on its next accepted beat (≤ `heartbeat_seconds`) and reports it in `relight`. The console shows
   *Sent — waiting for the box* until `relay_state` confirms it.
@@ -721,8 +731,10 @@ that names **`rc:1`** in `caps`:
   in play on that court is **ended by the club**: dropped from the snapshot exactly as a `member`
   release drops it (§3), so the box cannot re-light it. **No minutes are refunded automatically**;
   the console says so and links the member's ledger.
-- Refused when the court's box does not name `rc:1` (`box_cannot_switch_off`) or the court is dark
-  on both the record and the box's last `relay_state` (`already_off`).
+- Refused when no acknowledged, enabled box drives the court (`court_not_on_device`), the court's
+  box did not name `rc:1` in its latest heartbeat (`box_cannot_switch_off`), or the court is dark
+  in the snapshot and in the box's last `relay_state` (`already_off`) — all 409; reasons and
+  unknown courts as for on. The answer is 200 `{court_id, court_number, command, booking_id, remote}`.
 
 **Response key `lights_off`** (after `net`, transient, `rc:1` only): up to four elements
 `"<cmd>|<relay>|<ref>"`, `cmd` eight lowercase hex. Re-sent on every beat until acknowledged or
@@ -738,7 +750,26 @@ handled since the last accepted beat, `result` one of `off` (switched off), `dar
 dark), `stale` (lit for a different ref — a new game started; untouched).
 
 **Release cause `admin`** joins §9's list. Like `member` it excludes the booking from the snapshot;
-unlike `member` it is never counted against the member.
+unlike `member` it is never counted against the member: the release is receipted and the light
+recorded off, but it is never settled (no minutes move — the club ended the game, and a settlement
+is a return of minutes, which this section rules out).
 
-Pinned: `http/` `v3-heartbeat-response-lights-off`, `v3-heartbeat-request-lights-off-done`;
-`v3-events-request-release-cause` gains an `admin` case.
+**`lights_off` is lifeline class** (§11.1): it is written after `net`, member-code keys are shed
+before it, and a lifeline-only body carries it. At its widest (four elements, every ref full) it
+fits beside the widest v3 body with all 64 keys (4091 of 4096 bytes). The request's
+`lights_off_done` holds at most the eight commands the bridge remembers.
+
+**The Control board's read** (`GET /api/v1/admin/control-board`) carries, on every court tile,
+`remote: {can_switch_on, can_switch_off, cannot_reason, last}`. `cannot_reason` is the refusal code
+of the switch that applies — off for a lit court, on for a dark one — or null when it is available.
+`last` is the court's newest switch, `null` or `{kind: "on"|"off", issued_at, issued_by_name,
+reason, state}`, `state` one of `sent`, `confirmed` (on: a `relay_state` after `issued_at` with the
+relay closed; off: answered `off` or `dark`), `stale` (off answered `stale`) or `not_confirmed` (no
+such word within 120 s; a later answer still wins). A change to it is pushed on the board's live
+channel as a `court` delta `{court_id, court_number, remote}`. Every switch is a change-record row,
+`court.lights_switched_on` / `court.lights_switched_off`, with the reason.
+
+Pinned: `http/` `v3-heartbeat-response-lights-off`, `v3-heartbeat-request-lights-off-done`, and
+the `admin` case of `v3-events-request-release-cause` as its own vector,
+`v3-events-request-release-cause-admin` (a release body carries one event, so a second case is a
+second vector rather than a changed one).
