@@ -48,6 +48,8 @@ const char* causeName(Cause cause) {
     return "mega_reset";
   case Cause::Reconcile:
     return "reconcile";
+  case Cause::Admin:
+    return "admin";
   }
   // A byte from flash written by a newer firmware: no cause rather than a lie.
   return "";

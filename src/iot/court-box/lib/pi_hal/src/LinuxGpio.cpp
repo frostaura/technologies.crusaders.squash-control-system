@@ -12,11 +12,13 @@
 
 namespace pi_hal {
 
+#ifdef __linux__
 namespace {
 
 constexpr char kConsumer[] = "crusaders-court";
 
 } // namespace
+#endif
 
 LinuxGpio::LinuxGpio() : chipFd_(-1), lineFd_() {
   for (int& fd : lineFd_) {

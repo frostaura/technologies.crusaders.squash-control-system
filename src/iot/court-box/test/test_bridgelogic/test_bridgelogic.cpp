@@ -35,6 +35,7 @@
 #include "bridgelogic/OnRetry.h"
 #include "bridgelogic/PayFor.h"
 #include "bridgelogic/Relight.h"
+#include "bridgelogic/RemoteOff.h"
 #include "bridgelogic/RosterTokenFits.h"
 #include "bridgelogic/ScanFlow.h"
 #include "bridgelogic/ScanMemory.h"
@@ -4568,6 +4569,198 @@ void test_corpus_v3_a_release_says_why_the_relay_opened() {
   TEST_ASSERT_TRUE(plain < len);
 }
 
+// --- switching a court off from the console (bridge 3.2.0, device-api.md §15.2) ---
+//
+// Written from §15's grammar. When the backend's `http/` vectors land
+// (`v3-heartbeat-response-lights-off`, `v3-heartbeat-request-lights-off-done`, and
+// the `admin` case of `v3-events-request-release-cause`), bind their ids in
+// kBoundHttpVectors and point the bodies below at responseVector()/requestVector().
+
+void test_v3_lights_off_is_read_by_its_first_three_fields_and_tolerantly() {
+  bridgelogic::RemoteOff off;
+  const char two[] = "{\"courts\":[],\"lights_off\":[\"0a1b2c3d|2|3fa85f64\",\"ffffffff|0|-|later|fields\"]}";
+  TEST_ASSERT_TRUE(off.read(two, strlen(two)) == bridgelogic::ReadResult::Adopted);
+  TEST_ASSERT_EQUAL_UINT8(2U, off.count());
+  TEST_ASSERT_EQUAL_HEX32(0x0a1b2c3dU, off.command(0U).id);
+  TEST_ASSERT_EQUAL_UINT8(2U, off.command(0U).relay);
+  TEST_ASSERT_EQUAL_STRING("3fa85f64", off.command(0U).ref);
+  TEST_ASSERT_EQUAL_HEX32(0xffffffffU, off.command(1U).id);
+  TEST_ASSERT_EQUAL_STRING("", off.command(1U).ref);
+
+  const char absent[] = "{\"config\":{\"lights_off\":[\"0a1b2c3d|2|-\"]}}";
+  TEST_ASSERT_TRUE(off.read(absent, strlen(absent)) == bridgelogic::ReadResult::Absent);
+  TEST_ASSERT_EQUAL_UINT8(0U, off.count());
+
+  const char object[] = "{\"lights_off\":{\"cmd\":\"0a1b2c3d\"}}";
+  TEST_ASSERT_TRUE(off.read(object, strlen(object)) == bridgelogic::ReadResult::Unreadable);
+  TEST_ASSERT_EQUAL_UINT8(0U, off.count());
+
+  // Every bad element is skipped on its own; the good one is still obeyed.
+  const char mixed[] = "{\"lights_off\":[\"0A1B2C3D|0|-\",\"0a1b2c3|0|-\",\"0a1b2c3d|4|-\",\"0a1b2c3d|12|-\","
+                       "\"0a1b2c3d|0|3fa85f6\",\"0a1b2c3d|0\",7,[\"0a1b2c3d|0|-\"],\"11111111|3|-\"]}";
+  TEST_ASSERT_TRUE(off.read(mixed, strlen(mixed)) == bridgelogic::ReadResult::Unreadable);
+  TEST_ASSERT_EQUAL_UINT8(1U, off.count());
+  TEST_ASSERT_EQUAL_HEX32(0x11111111U, off.command(0U).id);
+  TEST_ASSERT_EQUAL_UINT8(3U, off.command(0U).relay);
+
+  // More than four: the first four are obeyed, the excess is drift.
+  const char five[] = "{\"lights_off\":[\"00000001|0|-\",\"00000002|1|-\",\"00000003|2|-\",\"00000004|3|-\","
+                      "\"00000005|0|-\"]}";
+  TEST_ASSERT_TRUE(off.read(five, strlen(five)) == bridgelogic::ReadResult::Unreadable);
+  TEST_ASSERT_EQUAL_UINT8(4U, off.count());
+  TEST_ASSERT_EQUAL_HEX32(4U, off.command(3U).id);
+}
+
+void test_v3_lights_off_decides_by_the_ref_the_box_lit_it_for() {
+  bridgelogic::RemoteOff off;
+  bridgelogic::Snapshot lit;
+  lit.count = 2U;
+  lit.courts[0].relay = 0U;
+  lit.courts[0].lit = true;
+  strcpy(lit.courts[0].ref, "3fa85f64");
+  lit.courts[1].relay = 1U;
+  lit.courts[1].lit = true;
+  strcpy(lit.courts[1].ref, "9c1d0e22");
+  lit.valid = true;
+  off.observe(lit, 0x01U); // relay 1 is listed lit but this half does not hold it
+  TEST_ASSERT_EQUAL_STRING("3fa85f64", off.litRef(0U));
+  TEST_ASSERT_EQUAL_STRING("", off.litRef(1U));
+
+  // The answer carrying the OFF already lists the relay dark: the ref stays.
+  bridgelogic::Snapshot dark = lit;
+  dark.courts[0].lit = false;
+  dark.courts[0].ref[0] = '\0';
+  off.observe(dark, 0x01U);
+  TEST_ASSERT_EQUAL_STRING("3fa85f64", off.litRef(0U));
+
+  bridgelogic::OffCommand mine;
+  mine.relay = 0U;
+  strcpy(mine.ref, "3fa85f64");
+  bridgelogic::OffCommand other = mine;
+  strcpy(other.ref, "deadbeef");
+  bridgelogic::OffCommand anyRef = mine;
+  anyRef.ref[0] = '\0';
+  TEST_ASSERT_TRUE(off.decide(mine, true) == devlink::OffResult::Off);
+  TEST_ASSERT_TRUE(off.decide(anyRef, true) == devlink::OffResult::Off);
+  TEST_ASSERT_TRUE(off.decide(other, true) == devlink::OffResult::Stale);
+  TEST_ASSERT_TRUE(off.decide(mine, false) == devlink::OffResult::Dark);
+
+  // A relay lit for a game no beat has named yet is never switched off by ref.
+  off.released(0U);
+  TEST_ASSERT_TRUE(off.decide(mine, true) == devlink::OffResult::Stale);
+  TEST_ASSERT_TRUE(off.decide(anyRef, true) == devlink::OffResult::Off);
+  // A reconcile names the ref it lit for.
+  off.lit(0U, "3fa85f64");
+  TEST_ASSERT_TRUE(off.decide(mine, true) == devlink::OffResult::Off);
+}
+
+void test_v3_a_lights_off_command_runs_once_and_is_acknowledged_until_heard() {
+  bridgelogic::RemoteOff off;
+  devlink::OffResult result = devlink::OffResult::Off;
+  TEST_ASSERT_FALSE(off.handledBefore(0x0a1b2c3dU, result));
+  off.handled(0x0a1b2c3dU, devlink::OffResult::Dark);
+  off.handled(0x0a1b2c3dU, devlink::OffResult::Dark); // listed twice in one answer
+  TEST_ASSERT_EQUAL_UINT8(1U, off.doneCount());
+  TEST_ASSERT_EQUAL_HEX32(0x0a1b2c3dU, off.done()[0].cmd);
+  TEST_ASSERT_TRUE(off.done()[0].result == devlink::OffResult::Dark);
+  off.heard();
+  TEST_ASSERT_EQUAL_UINT8(0U, off.doneCount());
+  // Re-sent after an unheard acknowledgement: the SAME result, never re-decided.
+  TEST_ASSERT_TRUE(off.handledBefore(0x0a1b2c3dU, result));
+  TEST_ASSERT_TRUE(result == devlink::OffResult::Dark);
+  off.handled(0x0a1b2c3dU, result);
+  TEST_ASSERT_EQUAL_UINT8(1U, off.doneCount());
+  off.heard();
+  // Eight are remembered; the ninth evicts the oldest.
+  for (uint32_t id = 1U; id <= 8U; ++id) {
+    off.handled(id, devlink::OffResult::Off);
+    off.heard();
+  }
+  TEST_ASSERT_FALSE(off.handledBefore(0x0a1b2c3dU, result));
+  TEST_ASSERT_TRUE(off.handledBefore(1U, result));
+  TEST_ASSERT_TRUE(result == devlink::OffResult::Off);
+}
+
+void test_v3_lights_off_done_follows_relight_and_rc_is_named_last() {
+  devlink::RelightEntry relight[1];
+  relight[0].relay = 2U;
+  strcpy(relight[0].ref, "9c1d0e22");
+  devlink::LightsOffDone done[2];
+  done[0].cmd = 0x0000abcdU;
+  done[0].result = devlink::OffResult::Off;
+  done[1].cmd = 0xdeadbeefU;
+  done[1].result = devlink::OffResult::Stale;
+  devlink::HeartbeatV3 v = v3Base();
+  v.caps = static_cast<uint8_t>(v.caps | devlink::kCapRc);
+  v.relight = relight;
+  v.relightCount = 1U;
+  v.lightsOffDone = done;
+  v.lightsOffDoneCount = 2U;
+  devlink::MegaReport mega;
+  v.mega = &mega;
+  devlink::HeartbeatReport report;
+  report.v3 = &v;
+  static char body[devlink::kHeartbeatBodyCap] = {};
+  TEST_ASSERT_TRUE(devlink::renderHeartbeatBody(body, sizeof(body), "5ccf7f0a1b2c", "3.2.0", 1000U, report) >
+                   0U);
+  const char* relightAt = strstr(body, ",\"relight\":[\"2|9c1d0e22\"]");
+  const char* doneAt = strstr(body, ",\"lights_off_done\":[\"0000abcd|off\",\"deadbeef|stale\"]");
+  const char* megaAt = strstr(body, ",\"mega\":");
+  TEST_ASSERT_NOT_NULL(relightAt);
+  TEST_ASSERT_NOT_NULL(doneAt);
+  TEST_ASSERT_NOT_NULL(megaAt);
+  TEST_ASSERT_TRUE(relightAt < doneAt && doneAt < megaAt);
+  TEST_ASSERT_NOT_NULL(
+      strstr(body, ",\"caps\":[\"codes:m1\",\"hb:3\",\"key:1\",\"net:1\",\"lcd:2\",\"rc:1\"]}"));
+  // Nothing handled: no key at all.
+  v.lightsOffDoneCount = 0U;
+  TEST_ASSERT_TRUE(devlink::renderHeartbeatBody(body, sizeof(body), "5ccf7f0a1b2c", "3.2.0", 1000U, report) >
+                   0U);
+  TEST_ASSERT_NULL(strstr(body, "lights_off_done"));
+}
+
+void test_v3_the_widest_request_still_fits_with_four_acknowledgements_and_rc() {
+  loadHttpCorpus();
+  char widest[devlink::kHeartbeatBodyCap] = {};
+  const size_t n = bodyOf(requestVector("v3-heartbeat-request-widest"), widest, sizeof(widest));
+  // What 3.2.0 adds to that body at its widest: rc:1, and four `stale` acks.
+  devlink::LightsOffDone done[devlink::kMaxLightsOffElements];
+  for (uint8_t i = 0U; i < devlink::kMaxLightsOffElements; ++i) {
+    done[i].cmd = 0xffffffffU;
+    done[i].result = devlink::OffResult::Stale;
+  }
+  devlink::HeartbeatV3 before = v3Base();
+  devlink::HeartbeatV3 after = before;
+  after.caps = static_cast<uint8_t>(after.caps | devlink::kCapRc);
+  after.lightsOffDone = done;
+  after.lightsOffDoneCount = devlink::kMaxLightsOffElements;
+  devlink::HeartbeatReport report;
+  static char a[devlink::kHeartbeatBodyCap] = {};
+  static char b[devlink::kHeartbeatBodyCap] = {};
+  report.v3 = &before;
+  const size_t lenBefore = devlink::renderHeartbeatBody(a, sizeof(a), corpusMac(), "3.2.0", 1U, report);
+  report.v3 = &after;
+  const size_t lenAfter = devlink::renderHeartbeatBody(b, sizeof(b), corpusMac(), "3.2.0", 1U, report);
+  TEST_ASSERT_TRUE(lenBefore > 0U && lenAfter > lenBefore);
+  TEST_ASSERT_TRUE_MESSAGE(n + (lenAfter - lenBefore) < devlink::kHeartbeatBodyCap,
+                           "the widest 3.2.0 request must fit the 1536-byte render buffer");
+}
+
+void test_v3_an_admin_switch_off_is_released_with_cause_admin() {
+  loadHttpCorpus();
+  eventq::Event e;
+  e.seq = 42U;
+  e.uptimeMs = 86490000UL;
+  e.kind = eventq::Kind::Release;
+  e.court = 1U;
+  e.durationMs = 1260000UL;
+  e.cause = eventq::Cause::Admin;
+  char rendered[devlink::kEventBodyCap] = {};
+  TEST_ASSERT_TRUE(
+      devlink::renderEventBody(rendered, sizeof(rendered), corpusMac(), 2596069104UL, 86500000ULL, e) > 0U);
+  TEST_ASSERT_NOT_NULL(strstr(rendered, "\"cause\":\"admin\""));
+}
+
 static char g_v3Body[bridgelogic::kHeartbeatResponseCap + 1U] = {};
 
 size_t v3Response(const char* id) {
@@ -4882,7 +5075,8 @@ void test_a_whole_http_call_ends_inside_the_wait_screen(void) {
   TEST_ASSERT_FALSE(budget.allowsAttempt(0xFFFFF000UL + 3500UL));
   TEST_ASSERT_FALSE(budget.expired(0xFFFFF000UL + 3999UL));
   TEST_ASSERT_TRUE(budget.expired(0xFFFFF000UL + 4000UL));
-  TEST_ASSERT_EQUAL_UINT16(1U, budget.phaseTimeoutMs(0xFFFFF000UL + 9000UL));
+  // Past the 32-bit wrap, on purpose: the cast says so (it warned as an implicit conversion).
+  TEST_ASSERT_EQUAL_UINT16(1U, budget.phaseTimeoutMs(static_cast<uint32_t>(0xFFFFF000UL + 9000UL)));
 }
 
 /// BR-14: a grant and the refusals whose words name a designed screen paint
@@ -4959,6 +5153,12 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_corpus_v3_heartbeat_requests_render_byte_for_byte);
   RUN_TEST(test_corpus_v3_a_release_says_why_the_relay_opened);
+  RUN_TEST(test_v3_lights_off_is_read_by_its_first_three_fields_and_tolerantly);
+  RUN_TEST(test_v3_lights_off_decides_by_the_ref_the_box_lit_it_for);
+  RUN_TEST(test_v3_a_lights_off_command_runs_once_and_is_acknowledged_until_heard);
+  RUN_TEST(test_v3_lights_off_done_follows_relight_and_rc_is_named_last);
+  RUN_TEST(test_v3_the_widest_request_still_fits_with_four_acknowledgements_and_rc);
+  RUN_TEST(test_v3_an_admin_switch_off_is_released_with_cause_admin);
   RUN_TEST(test_corpus_v3_the_snapshot_and_its_settings_are_read_from_config_only);
   RUN_TEST(test_corpus_v3_display_and_hardware_settings_clamp_independently);
   RUN_TEST(test_a_fraction_or_exponent_in_a_mega_setting_is_drift_and_keeps_the_value);
