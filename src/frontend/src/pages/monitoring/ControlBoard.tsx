@@ -7,18 +7,20 @@ import { PageHeader, PageShell } from "../../components/ui/page-shell";
 import { RefreshButton } from "../../components/ui/refresh-button";
 import { StateBlock } from "../../components/ui/state-block";
 import { Switch } from "../../components/ui/switch";
-import { Prohibit, Racquet } from "../../components/ui/icons";
+import { Lightbulb, Racquet } from "../../components/ui/icons";
 import { CourtTile } from "../../components/monitoring/CourtTile";
+import { RemoteLights } from "../../components/monitoring/RemoteLights";
 import { TileGridSkeleton } from "../../components/monitoring/parts";
 import { useAsyncAction } from "../../lib/useAsyncAction";
 import { cn } from "../../lib/utils";
 import { useControlBoard } from "../../lib/useControlBoard";
+import { useRemoteLights } from "../../lib/useRemoteLights";
 import { useTicker } from "../../lib/useTicker";
 import { clubClock } from "../../lib/clubClock";
 import { endpoints, type AdminSettings } from "../../lib/api";
 import { type ControlBoardCourt } from "../../lib/adminApi";
 import {
-  BOARD_EMPTY_HINT, BOARD_EMPTY_NOTICE, BOARD_NO_REMOTE_CONTROL, BOARD_STANDING_NOTICE,
+  BOARD_EMPTY_HINT, BOARD_EMPTY_NOTICE, BOARD_REMOTE_CONTROL, BOARD_STANDING_NOTICE,
   WALL_VIEW_HINT, WALL_VIEW_LABEL, boardStaleBand, courtExpectation, freshnessLine,
   partialBoardNotice, type FreshnessMode,
 } from "../../lib/monitoringCopy";
@@ -33,13 +35,13 @@ import {
  * </p>
  *
  * <p>
- * <b>And what it refuses to be.</b> It is a mirror, not a control panel. The court box is
- * pull-only: `IRelayClient` is not registered in the container, the heartbeat response
- * carries no command field, and there is no channel over which this page could switch a
- * relay. So there is no on/off control — not a disabled one, not a hidden one. A greyed-out
- * "Turn on lights" is a promise the product cannot keep, and the audience here is people who
- * will press it and then walk to a dark court. {@link BOARD_NO_REMOTE_CONTROL} says so in
- * words, once, on the page.
+ * <b>Its one lever is the court's own switch</b> (`device-api.md` §15, 2026-12-09). The box is
+ * pull-only, so a switch is a command the box picks up at its next call-in: on is a free club
+ * session the snapshot lights, off an explicit command only an `rc:1` box takes. A tile offers a
+ * switch only when the API says it will take it, and otherwise says why — never a greyed-out
+ * button, which is a promise the product cannot keep to people who will press it and walk to a
+ * dark court. {@link BOARD_REMOTE_CONTROL} says what the switches do and how long they take,
+ * once, under the board; wall view shows what was switched, never the switches.
  * </p>
  *
  * <p>
@@ -84,6 +86,7 @@ function readWallPreference(): boolean {
 
 export function ControlBoardPage() {
   const { view, loading, error, mode, readAt, refresh } = useControlBoard();
+  const remote = useRemoteLights(view, refresh);
   const [settings, setSettings] = useState<AdminSettings | null>(null);
   const [wall, setWall] = useState(readWallPreference);
   // One instant per paint. Three tiles rendering across a second boundary must not print two
@@ -199,13 +202,25 @@ export function ControlBoardPage() {
               timezone={timezone}
               graceMinutes={settings?.grace_window_minutes ?? null}
               generatedAt={view?.generated_at ?? null}
+              remote={(
+                <RemoteLights
+                  court={court}
+                  remote={remote.remoteOf(court)}
+                  wall={wall}
+                  now={now}
+                  timezone={timezone}
+                  generatedAt={view?.generated_at ?? null}
+                  onSwitchOn={(minutes, reason) => remote.switchOn(court, minutes, reason)}
+                  onSwitchOff={(reason) => remote.switchOff(court, reason)}
+                />
+              )}
             />
           ))}
           </div>
         </div>
       </StateBlock>
 
-      <NoRemoteControl wall={wall} />
+      <RemoteControlNote wall={wall} />
     </PageShell>
   );
 }
@@ -230,12 +245,13 @@ function StandingNotice({ wall }: { wall: boolean }) {
   return <Alert tone="info" live="standing" announceKey="control-board-what-this-is">{BOARD_STANDING_NOTICE}</Alert>;
 }
 
-function NoRemoteControl({ wall }: { wall: boolean }) {
+/** What the tiles' switches do and how long they take — said on the console, dropped on the wall. */
+function RemoteControlNote({ wall }: { wall: boolean }) {
   if (wall) return null;
   return (
-    <p className="flex items-start gap-2 text-sm text-text-muted">
-      <Prohibit size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
-      <span>{BOARD_NO_REMOTE_CONTROL}</span>
+    <p className="flex items-start gap-2 text-sm text-text-muted" data-remote-note="">
+      <Lightbulb size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
+      <span>{BOARD_REMOTE_CONTROL}</span>
     </p>
   );
 }

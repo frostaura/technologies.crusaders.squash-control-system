@@ -246,7 +246,40 @@ export type ControlBoardCourt = {
   other_boxes?: Array<{
     device_id: string; device_code?: string | null; name?: string | null; mac_address?: string | null; last_seen_at?: string | null;
   }>;
+  /**
+   * Switching the court from the console (`device-api.md` §15): which switch the API will take now,
+   * why not when neither, and the last command. <b>Absent on an older API</b> — then the tile offers
+   * no control and says nothing about one, rather than guessing that a switch exists.
+   */
+  remote?: ControlBoardRemote | null;
 };
+
+/** A court's remote switch, as the API reads it (`device-api.md` §15). */
+export type ControlBoardRemote = {
+  can_switch_on: boolean;
+  can_switch_off: boolean;
+  /** Why neither switch is on offer, in the club's words; null when one is. */
+  cannot_reason: string | null;
+  last: ControlBoardRemoteCommand | null;
+};
+
+/**
+ * The last switch issued from the console for one court. `sent` until the box's next call-in says
+ * what it did; `not_confirmed` once the command expired unanswered (120 s); `stale` when an off
+ * found a different game lit and left it alone.
+ */
+export type ControlBoardRemoteCommand = {
+  kind: "on" | "off";
+  issued_at: string;
+  issued_by_name: string;
+  reason: string;
+  state: "sent" | "confirmed" | "not_confirmed" | "stale";
+};
+
+/** `POST /admin/courts/{n}/lights/on` — a free club session from now (`device-api.md` §15.1). */
+export type CourtLightsOnRequest = { minutes: number; reason: string };
+/** `POST /admin/courts/{n}/lights/off` — an explicit off for an `rc:1` box (§15.2). */
+export type CourtLightsOffRequest = { reason: string };
 
 export type ControlBoardView = {
   /** When the SERVER read this. Every payload carries it, and the wall shows it (D2 §8.3). */
@@ -1010,6 +1043,15 @@ export const adminEndpoints = {
   controlBoardTicket: () => api.post<StreamTicket>("/api/v1/admin/control-board/stream-ticket", {}),
   controlBoardStreamUrl: (ticket: string) =>
     `/api/v1/admin/control-board/stream?ticket=${encodeURIComponent(ticket)}`,
+  /**
+   * Switch a court on or off from the console (`device-api.md` §15). The reply's body is not read:
+   * what the console shows afterwards is the board's own `remote.last`, re-read, never a client's
+   * guess at what the server recorded.
+   */
+  courtLightsOn: (courtNumber: number, req: CourtLightsOnRequest) =>
+    api.post<unknown>(`/api/v1/admin/courts/${courtNumber}/lights/on`, req),
+  courtLightsOff: (courtNumber: number, req: CourtLightsOffRequest) =>
+    api.post<unknown>(`/api/v1/admin/courts/${courtNumber}/lights/off`, req),
 
   // --- IoT errors (item 7) ---------------------------------------------------------------
   monitoringErrors: (filters: DeviceErrorFilters = {}) =>

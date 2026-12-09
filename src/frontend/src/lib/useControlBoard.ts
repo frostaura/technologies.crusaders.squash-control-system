@@ -49,6 +49,26 @@ export const FALLBACK_AFTER_FAILURES = 3;
 export const FALLBACK_WINDOW_MS = 120_000;
 export const POLL_MS = 10_000;
 
+/**
+ * How long a LIVE board may go without anything new before it re-reads the club over plain HTTP:
+ * two court-box heartbeats (15 s each).
+ *
+ * <p>
+ * <b>A stream can be alive and still say nothing about the boxes</b> (2026-12-09, the first Pi
+ * session). The server publishes a court delta only when a light changes state, and a box's
+ * heartbeat — its `last_seen_at`, its confirmed relay — reaches an open board only in the full
+ * snapshot every `control_board_resync_seconds` (300 by default). The keep-alive `ping`s kept the
+ * silence timer below fed, so the page never re-read: it said "heard 3 minutes ago" and "Last
+ * change 19:22" while the box was calling in every 15 s, until a reload. Silence about the BOARD
+ * is therefore measured apart from silence on the SOCKET, and two heartbeats without news is a
+ * board that is behind, whatever the socket says.
+ * </p>
+ */
+export const CONTENT_SILENCE_MS = 30_000;
+
+/** The server's resync interval when the board does not say (`RealtimeSettings.DefaultResyncSeconds`). */
+const DEFAULT_RESYNC_MS = 300_000;
+
 export type ControlBoardRead = {
   view: ControlBoardView | null;
   /** The FIRST read has not answered. A re-read in flight does not put the page back here. */
@@ -67,6 +87,8 @@ type Options = {
   fallbackWindowMs?: number;
   /** Off in a test that is only exercising the poll, and off while the page is unmounted. */
   stream?: boolean;
+  /** See {@link CONTENT_SILENCE_MS}; a test shortens it. */
+  contentSilenceMs?: number;
 };
 
 /**
@@ -94,6 +116,7 @@ export function useControlBoard(options: Options = {}): ControlBoardRead {
     fallbackAfterFailures = FALLBACK_AFTER_FAILURES,
     fallbackWindowMs = FALLBACK_WINDOW_MS,
     stream = true,
+    contentSilenceMs = CONTENT_SILENCE_MS,
   } = options;
 
   const [view, setView] = useState<ControlBoardView | null>(null);
@@ -109,6 +132,13 @@ export function useControlBoard(options: Options = {}): ControlBoardRead {
    */
   const failures = useRef<{ count: number; firstAt: number }>({ count: 0, firstAt: 0 });
   const [degraded, setDegraded] = useState(!stream);
+  /** Bumped when a content resync's read has ended, so a failed one re-arms the next. */
+  const [resyncs, setResyncs] = useState(0);
+  /**
+   * The club's snapshot interval, for the stream's own overdue check, read off each snapshot. A
+   * ref: the stream effect must not reconnect every time a snapshot lands.
+   */
+  const resyncMs = useRef(DEFAULT_RESYNC_MS);
 
   /** The paired plain GET — the reason a fallback is possible at all. */
   const refresh = useCallback(async () => {
@@ -177,9 +207,13 @@ export function useControlBoard(options: Options = {}): ControlBoardRead {
     let cancelled = false;
     let reconnect: ReturnType<typeof setTimeout> | null = null;
     let silence: ReturnType<typeof setTimeout> | null = null;
+    let overdue: ReturnType<typeof setTimeout> | null = null;
     let backoffMs = 1000;
 
-    const clearSilence = () => { if (silence) { clearTimeout(silence); silence = null; } };
+    const clearSilence = () => {
+      if (silence) { clearTimeout(silence); silence = null; }
+      if (overdue) { clearTimeout(overdue); overdue = null; }
+    };
 
     /**
      * Count this failure, and give up on the stream once there have been enough of them
@@ -213,8 +247,18 @@ export function useControlBoard(options: Options = {}): ControlBoardRead {
 
     /** Restarted by every byte the stream delivers; firing means it has gone quiet. */
     const heardFrom = () => {
-      clearSilence();
+      if (silence) clearTimeout(silence);
       silence = setTimeout(() => { void refresh(); dropAndRetry(); }, STREAM_SILENCE_MS);
+    };
+
+    /**
+     * Restarted by every SNAPSHOT. The server promises one every resync interval; two intervals
+     * without one is a stream whose resync has stopped (pings alone still arrive), so it is
+     * dropped and opened again — the connect's own snapshot is the catch-up.
+     */
+    const snapshotDue = () => {
+      if (overdue) clearTimeout(overdue);
+      overdue = setTimeout(() => { void refresh(); dropAndRetry(); }, resyncMs.current * 2);
     };
 
     const connect = async () => {
@@ -238,7 +282,12 @@ export function useControlBoard(options: Options = {}): ControlBoardRead {
       es.addEventListener("snapshot", (e) => {
         heardFrom();
         try {
-          setView(JSON.parse((e as MessageEvent).data) as ControlBoardView);
+          const next = JSON.parse((e as MessageEvent).data) as ControlBoardView;
+          // The interval the snapshot itself declares: armed only from a snapshot, so a club
+          // with a longer interval than the default is never reconnected for being on time.
+          resyncMs.current = resyncOf(next);
+          snapshotDue();
+          setView(next);
           setError(null);
           setReadAt(Date.now());
           setLoading(false);
@@ -266,6 +315,19 @@ export function useControlBoard(options: Options = {}): ControlBoardRead {
     };
   }, [stream, degraded, visible, fallbackAfterFailures, fallbackWindowMs, refresh]);
 
+  // The content watchdog, while streaming: nothing new for two heartbeats → re-read the club over
+  // plain HTTP (see CONTENT_SILENCE_MS). Measured from the last thing that reached the board —
+  // a frame or a read — so a busy evening's deltas never trigger it, and a resync that fails is
+  // tried again after the same wait rather than never.
+  useEffect(() => {
+    if (!stream || degraded || !visible || readAt === null) return;
+    const wait = Math.max(0, contentSilenceMs - (Date.now() - readAt));
+    const timer = setTimeout(() => {
+      void refresh().finally(() => setResyncs((n) => n + 1));
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [stream, degraded, visible, readAt, resyncs, contentSilenceMs, refresh]);
+
   /*
    * `lost` outranks both live and polling, and it is the one mode derived rather than set:
    * it is true exactly when the most recent read failed, whichever mechanism made it. A page
@@ -275,6 +337,12 @@ export function useControlBoard(options: Options = {}): ControlBoardRead {
   const resolved: FreshnessMode = error ? "lost" : mode;
 
   return { view, loading, error, mode: resolved, readAt, refresh };
+}
+
+/** The snapshot interval a board declares, in millis, else the server's default. */
+function resyncOf(view: ControlBoardView): number {
+  const seconds = view.realtime?.resync_seconds;
+  return typeof seconds === "number" && seconds > 0 ? seconds * 1000 : DEFAULT_RESYNC_MS;
 }
 
 function subscribeVisibility(listener: () => void): () => void {
