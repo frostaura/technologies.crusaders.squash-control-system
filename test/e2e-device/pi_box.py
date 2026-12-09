@@ -50,6 +50,7 @@ REPORT = S.REPORT
 WALKER = "MEM-1001"   # no booking: shows the member-ident code and buys a walk-up at the panel
 ONLINE = "MEM-1003"   # booked on court 3: activated online
 OFFLINE = "MEM-1002"  # booked on court 1: activated from the roster while the API is down
+LATE = "MEM-1004"     # books court 4 and scans while an admin's switch-off is on its way (PI-8's stale case)
 # Drawn per run: the members' throwaway passwords live in a database this run creates and drops.
 PASSWORD = secrets.token_urlsafe(18)
 
@@ -70,8 +71,11 @@ class PiBox:
         self.data.mkdir(parents=True, exist_ok=True)
         argv = [str(COURT_PI), "--virtual", "--api", self.api_base, "--key", self.api_key,
                 "--mac", self.mac, "--data", str(self.data)]
+        # COURT_TRACE_LINK: the transcript carries the serial protocol between the two halves
+        # (`[link] bridge> !PING` marks each heartbeat, `!OFF` a console switch-off; PI-8).
+        env = dict(os.environ, COURT_TRACE_LINK="1")
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, cwd=str(self.cfg.workdir))
+                                     stderr=subprocess.STDOUT, cwd=str(self.cfg.workdir), env=env)
         threading.Thread(target=self._pump, daemon=True).start()
         self.expect(lambda l: l.startswith("[pi] Crusaders court box"), 10, "the boot banner")
         print(f"  {self.name} started (pid {self.proc.pid}), log {self.log}", flush=True)
@@ -216,7 +220,7 @@ class Run:
         t0 = S.now_utc()
         for court in (1, 2, 3, 4):
             S.ensure_free(w, court, t0 - timedelta(hours=2), t0 + timedelta(hours=3))
-        for number in (WALKER, ONLINE, OFFLINE):
+        for number in (WALKER, ONLINE, OFFLINE, LATE):
             self.users[number] = member_session(w, number)
         # The walker's code is minted with no booking in reach: the member-ident code.
         ident = qr(w, self.users[WALKER][1], "walker")
@@ -379,6 +383,125 @@ class Run:
         REPORT.check("PI-6", "and it reports what the boot restored (restore_report warm)",
                      row.get("restore_report") == "warm", f"restore_report={row.get('restore_report')}")
 
+    # -- switching a court from the console (device-api.md §15) ---------------------
+
+    def remote(self, court: int) -> dict:
+        board = S.expect_status(self.w.http.get("/api/v1/admin/control-board", token=self.w.admin_token), 200,
+                                "control board").json
+        tile = next((c for c in board.get("courts", []) if c.get("court_number") == court), {})
+        return tile.get("remote") or {}
+
+    def wait_remote(self, court: int, states: set[str], timeout: float) -> dict:
+        deadline = time.time() + timeout
+        last: dict = {}
+        while time.time() < deadline:
+            last = (self.remote(court).get("last") or {})
+            if last.get("state") in states:
+                return last
+            time.sleep(1.0)
+        return last
+
+    def sql(self, query: str) -> str:
+        """One value from this run's database (the off's answer is not on any admin surface verbatim)."""
+        cfg = self.cfg
+        env = dict(os.environ, PGPASSWORD=cfg.pg_password)
+        r = subprocess.run(["psql", "-h", cfg.pg_host, "-p", str(cfg.pg_port), "-U", cfg.pg_user, "-d", self.db,
+                            "-Atc", query], env=env, capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else f"<psql failed: {r.stderr.strip()}>"
+
+    def answer_of(self, cmd: Optional[str]) -> str:
+        """What the box answered a console off in `lights_off_done`, by its eight-hex command id."""
+        if not cmd or len(cmd) != 8 or any(c not in "0123456789abcdef" for c in cmd):
+            return f"<no command id: {cmd!r}>"
+        return self.sql(f'select "Result" from court_light_commands where "Kind" = 1 '
+                        f"and replace(\"Id\"::text, '-', '') like '{cmd}%'")
+
+    def next_beat(self, timeout: float = 45) -> None:
+        """Returns just after the box's next heartbeat: the bridge `!PING`s its other half right before each one."""
+        assert self.box
+        mark = self.box.mark()
+        self.box.expect(lambda l: l.startswith("[link] bridge> !PING"), timeout, "a heartbeat (!PING)", mark)
+        time.sleep(1.5)  # the beat's answer is in and adopted
+
+    def dropped_faults(self) -> list[dict]:
+        r = S.expect_status(self.w.http.get("/api/v1/admin/monitoring/errors?code=relay_cmd_dropped&limit=100",
+                                            token=self.w.admin_token), 200, "monitoring errors")
+        return [row for row in r.json.get("rows", []) if row.get("device_id") == self.device_id]
+
+    def console_switch(self) -> None:
+        S.step("PI-8  An admin switches court 4 on and off from the Control board (device-api.md §15)")
+        assert self.w and self.box
+        w = self.w
+        caps = set((device_row(w, self.mac) or [{}])[0].get("capabilities") or [])
+        REPORT.check("PI-8", "the box names rc:1 in caps, so the console may switch it off", "rc:1" in caps, f"caps={sorted(caps)}")
+        before = self.remote(4)
+        REPORT.check("PI-8", "the dark court's tile offers switch-on, bounded by the API's max_minutes",
+                     before.get("can_switch_on") is True and before.get("max_minutes") == 90, f"remote={before}")
+
+        # ON: a free, checked-in club session the snapshot lists; the box's reconcile lights it.
+        mark, pressed = self.box.mark(), time.time()
+        on = S.expect_status(w.http.post("/api/v1/admin/courts/4/lights/on", {"minutes": 3, "reason": "e2e: court check"},
+                                         token=w.admin_token), 200, "switch court 4 on")
+        session = on.json.get("booking_id")
+        REPORT.check("PI-8", "switch-on answers the command, the club session and the tile's remote block (state sent)",
+                     bool(on.json.get("command")) and bool(session) and (on.json.get("remote") or {}).get("last", {}).get("state") == "sent",
+                     f"answer={on.json}")
+        lit = self.box.expect(lambda l: l.startswith("[relay] court D ON"), 75, "court D ON from the snapshot", mark)
+        took = time.time() - pressed
+        # heartbeatSeconds is 30 for the run (scenario.seed_and_tune); a few seconds for the Mega half.
+        REPORT.check("PI-8", "the box lights relay D on its next heartbeat, with no scan (the snapshot reconcile)",
+                     took <= 30 + 5, f"{lit} after {took:.1f}s")
+        last = self.wait_remote(4, {"confirmed"}, 45)
+        REPORT.check("PI-8", "relay_state confirms it: the read model says confirmed, with confirmed_at",
+                     last.get("state") == "confirmed" and bool(last.get("confirmed_at")) and last.get("kind") == "on",
+                     f"last={last}")
+
+        # STALE: an off issued for the club session, and a member's game lit on the court before
+        # the box hears it. The box must leave the member's game alone and answer `stale`.
+        self.next_beat()
+        mark = self.box.mark()
+        stale_off = S.expect_status(w.http.post("/api/v1/admin/courts/4/lights/off", {"reason": "e2e: session over"},
+                                                token=w.admin_token), 200, "switch court 4 off (to go stale)")
+        session_end = S.now_utc() + timedelta(minutes=3)
+        late = S.admin_book(w, 4, self.users[LATE][0], session_end, 1, "court 4, scanned while an off is pending")
+        code = qr(w, self.users[LATE][1], LATE)["code"]
+        self.box.console(f"scan {code}")
+        granted = self.box.expect(lambda l: l.startswith("[link] bridge> !ON"), 15, "the member's own !ON", mark)
+        REPORT.check("PI-8", "a member booked on court 4 scans while the off is on its way, and the box grants it",
+                     True, granted)
+        cmd = stale_off.json.get("command")
+        last = self.wait_remote(4, {"stale", "confirmed", "not_confirmed"}, 70)
+        REPORT.check("PI-8", "an off whose game was replaced before the box heard it is answered `stale`, not carried out",
+                     last.get("state") == "stale" and self.answer_of(cmd) == "stale",
+                     f"last={last} cmd={cmd} result={self.answer_of(cmd)}")
+        REPORT.check("PI-8", "the member's game stays lit (no !OFF reached relay D)",
+                     not self.box.seen(lambda l: l.startswith("[relay] court D OFF"), mark))
+
+        # OFF: the server ends the member's game; the box opens the relay, answers `off`, and the
+        # snapshot — which no longer lists the game — never lights it again.
+        self.next_beat()
+        mark = self.box.mark()
+        off = S.expect_status(w.http.post("/api/v1/admin/courts/4/lights/off", {"reason": "e2e: nobody on court"},
+                                          token=w.admin_token), 200, "switch court 4 off")
+        REPORT.check("PI-8", "the off names the member's game the snapshot lit (its booking)",
+                     off.json.get("booking_id") == late["id"], f"answer={off.json}")
+        sent = self.box.expect(lambda l: l.startswith("[link] bridge> !OFF"), 45, "the bridge's !OFF", mark)
+        dark = self.box.expect(lambda l: l.startswith("[relay] court D OFF"), 10, "court D OFF", mark)
+        REPORT.check("PI-8", "the box sends !OFF and relay D goes dark within a heartbeat", True, f"{sent} / {dark}")
+        last = self.wait_remote(4, {"confirmed", "not_confirmed", "stale"}, 45)
+        result = self.answer_of(off.json.get("command"))
+        REPORT.check("PI-8", "lights_off_done acknowledged it `off`, and the read model says confirmed, with confirmed_at",
+                     result == "off" and last.get("state") == "confirmed" and last.get("kind") == "off"
+                     and bool(last.get("confirmed_at")), f"result={result} last={last}")
+        relit_mark = self.box.mark()
+        for _ in range(3):
+            self.next_beat()
+        REPORT.check("PI-8", "three more heartbeats, and the snapshot does not re-light court 4",
+                     not self.box.seen(lambda l: l.startswith("[relay] court D ON"), relit_mark))
+        dropped = self.dropped_faults()
+        REPORT.check("PI-8", "no relay_cmd_dropped fault was filed for this box (the !CFG set drains after acknowledgement)",
+                     not dropped, f"faults={[(d.get('code'), d.get('count')) for d in dropped]}")
+
     def finish(self) -> None:
         S.step("PI-7  Stop: dark")
         assert self.box
@@ -419,6 +542,7 @@ def main() -> int:
         S.run_step(run.walk_up, "PI-3")
         S.run_step(run.offline_activation, "PI-4")
         S.run_step(run.restart, "PI-6")
+        S.run_step(run.console_switch, "PI-8")
         S.run_step(run.finish, "PI-7")
     except S.StepFailed as e:
         REPORT.check("infra", f"environment: {e}", False)
