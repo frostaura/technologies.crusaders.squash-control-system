@@ -76,10 +76,18 @@ public static class LightsMismatch
     {
         var courts = await db.Courts.AsNoTracking().ToListAsync(ct);
         var lights = await db.CourtLightStates.AsNoTracking().ToDictionaryAsync(l => l.CourtId, ct);
-        var current = await db.Bookings.AsNoTracking()
-            .Where(b => b.Status != BookingStatus.Cancelled && b.StartsAt <= now && b.EndsAt > now)
+
+        // The booking the court is FOR: the one spanning now, or — a court lit in a booking's warm-up,
+        // inside its activation cue window before StartsAt — the upcoming booking the light state was
+        // lit for (`from_booking_id`), the rule the Control board's tile uses. A court lit early for
+        // its next game is not "lights on, nothing booked".
+        var litFor = lights.Values.Where(l => l.BookingId != null).Select(l => l.BookingId!.Value).ToList();
+        var bookings = await db.Bookings.AsNoTracking()
+            .Where(b => b.Status != BookingStatus.Cancelled && b.EndsAt > now && (b.StartsAt <= now || litFor.Contains(b.Id)))
             .ToListAsync(ct);
         var boxes = await db.Devices.AsNoTracking().Where(d => d.Kind == DeviceKind.CourtBox).ToListAsync(ct);
+        var switches = await SwitchesAsync(db, now, ct);
+        bookings.RemoveAll(b => switches.EndedByOff(b));
         var offlineAfter = HeartbeatCadence.OfflineAfterSeconds(settings.HeartbeatSeconds);
 
         var holding = new HashSet<(Guid Device, int Court, string Code)>();
@@ -89,7 +97,17 @@ public static class LightsMismatch
                 .OrderByDescending(d => d.Enabled).ThenByDescending(d => d.LastSeenAt ?? DateTimeOffset.MinValue)
                 .FirstOrDefault();
             if (box is null || !Believable(box, now, offlineAfter)) continue;
-            var code = Classify(lights.GetValueOrDefault(court.Id), current.FirstOrDefault(b => b.CourtId == court.Id), now, settings.GraceWindowMinutes);
+
+            // A console switch the box has not yet answered (§15): the court is changing on purpose.
+            // Nothing is filed, and nothing already open is cleared, until it lands or expires.
+            if (switches.Pending.Contains(court.Id))
+            {
+                foreach (var held in Codes) holding.Add((box.Id, court.CourtNumber, held));
+                continue;
+            }
+
+            var light = lights.GetValueOrDefault(court.Id);
+            var code = Classify(light, BookingOf(court.Id, light, bookings, now), now, settings.GraceWindowMinutes);
             if (code is null) continue;
             holding.Add((box.Id, court.CourtNumber, code));
             await faults.RecordAsync(new DeviceErrorReport(
@@ -107,5 +125,35 @@ public static class LightsMismatch
             row.ResolutionNote = ClearedNote;
         }
         if (cleared.Count > 0) await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>The booking spanning now on the court, else the upcoming one its lights were lit for.</summary>
+    private static Booking? BookingOf(Guid courtId, CourtLightState? light, List<Booking> bookings, DateTimeOffset now)
+    {
+        return bookings.FirstOrDefault(b => b.CourtId == courtId && b.StartsAt <= now)
+               ?? (light?.BookingId is { } litFor ? bookings.FirstOrDefault(b => b.Id == litFor && b.CourtId == courtId) : null);
+    }
+
+    /// <summary>
+    /// The console's switches as they bear on this sweep (device-api.md §15): the offs that ended a
+    /// game — dark on purpose, so "checked in, lights off" is not a fault there — and the courts
+    /// with a switch the box has not answered inside its 120 s.
+    /// </summary>
+    private sealed record Switches(List<CourtLightCommand> Offs, HashSet<Guid> Pending)
+    {
+        /// <summary>An off on the booking's court issued after its check-in ended it.</summary>
+        public bool EndedByOff(Booking b) =>
+            b.CheckedInAt is { } at && Offs.Any(o => o.CourtId == b.CourtId && o.IssuedAt > at);
+    }
+
+    private static async Task<Switches> SwitchesAsync(MainframeDbContext db, DateTimeOffset now, CancellationToken ct)
+    {
+        var since = now.AddDays(-1);
+        var recent = await db.CourtLightCommands.AsNoTracking().Where(c => c.IssuedAt > since).ToListAsync(ct);
+        var pending = recent
+            .Where(c => c.IssuedAt <= now && CourtRemote.StateOf(c, now) == "sent")
+            .Select(c => c.CourtId)
+            .ToHashSet();
+        return new Switches([.. recent.Where(c => c.Kind == CourtLightCommandKind.Off)], pending);
     }
 }

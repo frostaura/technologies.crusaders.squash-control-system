@@ -34,12 +34,13 @@ The Pi's drivers themselves (GPIO, I2C, UART) are `test_pi_hal`'s, in the host s
 
 | Step | Assertion, in one line |
 |---|---|
-| PI-1 | the binary boots as 4.0.0 from power-on and paints its own landing; the box registers itself on its first heartbeat under its MAC on `[1,2,3,4]`, reporting 4.0.0 for both halves, the v3 capabilities and the relay half's own `mega` report; the admin acknowledges it (named, courts confirmed) |
+| PI-1 | the binary boots as 4.1.0 from power-on and paints its own landing; the box registers itself on its first heartbeat under its MAC on `[1,2,3,4]`, reporting 4.1.0 for both halves, the v3 capabilities and the relay half's own `mega` report; the admin acknowledges it (named, courts confirmed) |
 | PI-2 | a booked member's QR lights court 3 (relay C) at pin level HIGH, nothing else moves, the glass greets them by name, and the server records `court.lights_on` online in their name |
 | PI-3 | a member with no booking scans, is asked to pick a court, presses court B then the first duration key, court 2 lights, and they paid exactly 15 minutes |
 | PI-4 | the API is stopped; a booked member's QR lights court 1 from the box's cached roster |
 | PI-5 | the API comes back; the box's queue delivers the offline activation (one `device.activation`, `offline`) and the member's ledger holds only the booking charge — attended, no refund, no penalty |
 | PI-6 | the box has persisted an answer carrying the relay snapshot; SIGTERM ends it with exit 0 and every lit court OFF; the restart reports `external` and re-lights A, B and C **within 10 s with no scan** (bridge 3.1.1), leaves D dark, is the same Devices row, and reports `restore: warm` |
+| PI-8 | console switching (`device-api.md` §15), run after PI-6 and before PI-7: the box names `rc:1`; the dark court 4's tile offers switch-on bounded by `max_minutes`; switch-on lights relay D on the next heartbeat with no scan and the read model reaches `confirmed` with `confirmed_at`; an off issued for that session while a member booked on court 4 scans before the box hears it is answered `stale` and the member's game stays lit; a second off names the member's booking, the box sends `!OFF`, relay D goes dark, `lights_off_done` answers `off` (read from `court_light_commands`, so `psql` must be on `PATH`), the read model says `confirmed`, three more heartbeats do not re-light it, and no `relay_cmd_dropped` fault is filed. The box runs with `COURT_TRACE_LINK=1` so `[link] bridge> !PING` marks each heartbeat |
 | PI-7 | the final stop is clean and leaves every court dark |
 
 ## What is real and what is played

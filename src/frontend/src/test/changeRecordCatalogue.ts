@@ -582,6 +582,18 @@ export const CHANGE_RECORD_CATALOGUE: ChangeRecordFixture[] = [
     action: "device.network_pushed", area: "device", headline: "Sent the club's network to a board — Court 1 box",
     writer: "AdminDeviceEndpoints.UpdateAsync (push_network)", before: null, after: { push_network: true },
   }),
+  // AdminCourtLightsEndpoints.ChangeOf (device-api.md §15): the court, the club session's minutes
+  // (null for an off), the booking it created or ended, the box that carries it, the command id.
+  row({
+    action: "court.lights_switched_on", area: "device", headline: "Switched a court's lights on from the console — Court 2",
+    writer: "AdminCourtLightsEndpoints.OnAsync", before: null,
+    after: { court_number: 2, minutes: 45, booking_id: ID.booking, device_code: "box-0a1b2c", command: "5d1c0a7e" },
+  }),
+  row({
+    action: "court.lights_switched_off", area: "device", headline: "Switched a court's lights off from the console — Court 2",
+    writer: "AdminCourtLightsEndpoints.OffAsync", before: null,
+    after: { court_number: 2, minutes: null, booking_id: ID.booking, device_code: "box-0a1b2c", command: "a07b3c11" },
+  }),
   row({
     action: "doors.shut_all", area: "device", headline: "Shut every door at once",
     writer: "AdminDoorFleetEndpoint.ApplyAsync", before: null, after: { doors: 2, door_names: ["Front door", "Side door"] },
