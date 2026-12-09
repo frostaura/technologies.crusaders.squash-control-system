@@ -882,6 +882,7 @@ app.MapUploadEndpoints();
 app.MapDeviceEndpoints();
 app.MapDeviceEventEndpoints();
 app.MapAdminControlBoardEndpoints();
+app.MapAdminCourtLightsEndpoints();
 app.MapAdminMonitoringEndpoints();
 
 app.Run();
