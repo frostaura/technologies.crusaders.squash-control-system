@@ -1,6 +1,6 @@
 ---
 name: technologies-crusaders-squash-control-system-decisions-court-box
-description: "The court box as built, and the topic that holds firmware versions: Mega 3.0.0, bridge 3.1.0, gate 2.0.0, Mega first; scan-first landing, greeting, scan-to-extend a lit court; the Mega's renderer, taps and soak gate."
+description: "The court box as built, and the topic that holds firmware versions: Pi 5 court_pi 4.0.0, Mega 3.0.0, bridge 3.1.1, gate 2.0.0, Mega first; scan-first landing, greeting, scan-to-extend a lit court; the Mega's renderer, taps and soak gate."
 type: decision
 last_verified: 2026-11-20
 ---
@@ -11,6 +11,10 @@ The contract and its why: [`decisions-device.md`](decisions-device.md) and the `
 bridge's own choices: [`decisions-bridge.md`](decisions-bridge.md), [`decisions-bridge-scan-flows.md`](decisions-bridge-scan-flows.md).
 
 ## Versions — the topic that holds them; every other topic points here
+- **2026-12-02 (branch `claude/kind-meitner-2z2dwb`): Raspberry Pi 5 `court_pi` 4.0.0** — both halves in one binary,
+  reporting 4.0.0 as `running_version` and `mega_version` ([`decisions-court-pi.md`](decisions-court-pi.md)); and
+  **bridge 3.1.1** for the ESP8266 (the owed restore `!WANT`; `-DFW_VERSION_PATCH=1`, PATCH unflagged). The Mega
+  stays 3.0.0. Read from `court-box/platformio.ini` on that branch.
 - **At `7893321d`: Mega 3.0.0, bridge 3.1.0, door gate 2.0.0** (`court-box/platformio.ini:351,357` and `:414-415,439`
   over `[common]` 2.0.0; `door-gate/platformio.ini:241-243`, which sets the gate's version outright). Host suites and the
   simulator report 3.0.0 (`[court_version]`, `:289-290`) — a host build calling itself 2.0.0 had made the bridge speak v2

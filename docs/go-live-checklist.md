@@ -14,6 +14,15 @@ facts — a server-side action, so the flash in §5 is the last *planned* visit.
 **preconditions of that flash**, not tidy-ups after it: anything they leave undone costs a visit
 to every box.
 
+**The court box is now a Raspberry Pi 5** (2026-12-02; the repository README's *Raspberry Pi 5*
+section is the procedure). For a Pi box the cable flashes below are replaced by the court-box
+Portainer stack, and a firmware change is a stack redeploy. Two items are owed before it lights a
+court in anger: **the bench check on the real Pi** — each SSR switches from its own court, each of
+the eight buttons is the key the sheet says, the LCD answers, a scan arrives, and a `kill -STOP` of
+the process reboots the Pi through the watchdog with every SSR dark — and **§1 below, which the Pi
+does not change**: the SSR-40 DA modules are still unidentified as to what they switch. The rest of
+this list still applies to the Mega + ESP8266 box wherever one is fitted.
+
 Ordered by what stops go-live first.
 
 ---

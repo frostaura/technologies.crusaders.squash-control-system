@@ -1,8 +1,104 @@
 # `src/iot/court-box` — court-control firmware
 
-Firmware for the Crusaders court box: a **WeMos Mega 2560 + onboard ESP8266**
-driving four court-light relays, a **20×4 LCD (2004A, driven as 20×4)**, an
-eight-button panel and a QR scanner.
+Firmware for the Crusaders court box: four court-light relays, a **20×4 LCD
+(2004A, driven as 20×4)**, an eight-button panel and a QR scanner. It runs on
+**a Raspberry Pi 5** (`court_pi`, below — the current hardware) and on the
+**WeMos Mega 2560 + onboard ESP8266** it was first built for (everything after
+the Pi section). Both are built from the same sources.
+
+## Raspberry Pi 5 (`court_pi`)
+
+The Pi replaces both chips with **one Linux process and two threads**:
+
+| Thread | Code | Was |
+|---|---|---|
+| relay half | `lib/courtlogic`'s `CourtBox` — relays, buttons, LCD, scanner framing, the **independent auto-off timer** and authorisation cap | the Mega 3.0.0, unchanged |
+| bridge | `src/court_bridge/main.cpp` — the API, roster, event queue, every decision about members | the ESP8266's bridge, the **same file** |
+
+Between them, `pi_hal::LinkPipe` carries the unchanged v3 serial protocol
+(checksummed frames, `!ACK`, `!LIVE`, `!WANT`), so the relay half still decides
+on its own that the bridge is gone and still switches the lights off on its own
+timer. Everything the bridge needs from a board — clock, link, storage, network,
+HTTP, reset reason, RNG — is the seam in
+[`src/court_bridge/BridgePlatform.h`](src/court_bridge/BridgePlatform.h): the
+ESP8266's side is `EspPlatform.cpp` (its calls, moved verbatim out of
+`main.cpp`), the Pi's is [`src/court_pi/PiBridgePlatform.cpp`](src/court_pi/).
+The Pi's drivers are [`lib/pi_hal`](lib/pi_hal/): the GPIO character device (no
+libgpiod), i2c-dev, termios, sockets and `/dev/watchdog`.
+
+**Wiring** — the bench sheet, in [`pi_hal/PinMap.h`](lib/pi_hal/include/pi_hal/PinMap.h)
+and pinned row by row (and against the 40-pin header's own BCM table) by `test_pi_hal`:
+
+| | GPIO (physical pin) |
+|---|---|
+| SSR courts A, B, C, D (SSR − to GND pin 9) | 17 (11), 27 (13), 22 (15), 23 (16) — **active HIGH** |
+| buttons court A, B, C, D | 5 (29), 6 (31), 13 (33), 19 (35) — to GND, internal pull-ups |
+| buttons 15, 30, 45, 60 min | 26 (37), 16 (36), 20 (38), 21 (40) — to GND, internal pull-ups |
+| LCD (PCF8574 backpack via the PCA9306) | SDA 2 (3), SCL 3 (5) = `/dev/i2c-1`; converter 3.3 V from pin 1 |
+| GM65 scanner TX → Pi RX | 15 (10) = `/dev/ttyAMA0`, 9600 8N1 (auto-detected); scanner RX not wired |
+
+**What keeps a court dark when something fails:**
+1. Every relay line is claimed already at its OFF level and is **driven** LOW when
+   off — never left floating on a pull resistor (`PiRelay`).
+2. Every stop — `docker stop`, a restart, a fault — switches all four OFF and hands
+   each line back with its **pull-down**; `gpio=17,27,22,23=op,dl` in `config.txt`
+   holds them LOW through boot.
+3. The relay thread kicks `/dev/watchdog` (10 s) every pass and nowhere else: a
+   relay half that stops passing reboots the Pi.
+4. A supervisor in `main.cpp` ends the process (lights OFF first) when either
+   thread stops passing; Docker's restart policy starts it again, and the warm
+   restore re-lights what the server says is live.
+
+**What is different from the ESP, and why:**
+- **No `secrets.h`.** `COURT_API_BASE_URL` and `COURT_DEVICE_API_KEY` (or
+  `COURT_DEVICE_API_KEY_FILE`) are read at run time; the server's `key_next` and
+  `net` still rotate the key and move the base URL exactly as on the ESP. `net`'s
+  WiFi profiles are ignored — the Pi's network is the operating system's.
+- **Identity is the Pi's MAC** (eth0, else wlan0; `COURT_DEVICE_MAC` overrides),
+  which is why the container uses host networking.
+- **Warm or cold** comes from the kernel's boot id: same boot, a process restart
+  (`warm`); a new one, a reboot or power cut (`cold`). The epoch is
+  `CLOCK_BOOTTIME`. The last run's end is reported as `diag.reset`: `power_on`,
+  `software`, `external` (a stop) or `exception` (a crash).
+- **Version 4.0.0**, reported for both halves (`running_version` and
+  `mega_version`) because both are this binary.
+
+**Develop and test it** (no Pi needed):
+
+```bash
+make build-pi        # the binary, with the host's compiler (on a Pi: the box itself)
+make test-iot        # includes test_pi_hal: wiring, relays, buttons, the LCD's exact byte
+                     # stream, the link under two threads, records, HTTP against a real
+                     # socket, the UART against a real pseudo-terminal
+make test-e2e-pi     # the whole binary against the real API and Postgres (37 assertions)
+make test-pi-arm64   # the same binary and test_pi_hal built for the Pi's CPU, run under qemu
+```
+
+`--virtual` swaps the four peripherals for a console — relays and the LCD are
+printed, and stdin takes `scan <code>`, `btn <A-D|1-4>` and `quit` — so the
+whole box runs on any Linux or Mac against a real API:
+
+```bash
+.pio/build/court_pi/program --virtual --api http://127.0.0.1:8088 --key <device key> \
+    --mac 02:00:00:00:00:01 --data /tmp/court-pi
+```
+
+`COURT_TRACE_LINK=1` prints every frame between the two halves (`[link] bridge> !WANT,…`).
+Every option is listed by `program --help`. Running it on the Pi is the
+repository README's *Raspberry Pi 5* section; the image is
+[`Dockerfile.pi`](Dockerfile.pi), the stack `docker-compose.court-pi.yml` at the
+repository root.
+
+**Bridge 3.1.1 (ESP8266 and Pi alike).** The Pi's end-to-end run found that the
+restore `!WANT` sent on a relay-half boot queued behind the Mega's eight `!CFG`
+settings, found every acknowledged-command slot taken, and was refused — so a
+court the snapshot owed stayed dark for a minute or more instead of "within
+seconds of `!BOOT`" (device-api.md §4). It is now owed and sent the moment a
+slot frees. The ESP8266 gets the fix with its next cable flash.
+
+---
+
+*Everything below is the Mega 2560 + ESP8266 box.*
 
 One of the PlatformIO projects under `src/iot`. The device-agnostic libraries it
 builds on — time, the HAL ports, the event queue, the roster cache, `devlink` —

@@ -1,0 +1,78 @@
+# The Raspberry Pi 5 court box — its own stack, on the same Pi as the club stack.
+#
+# The court box used to be a Mega 2560 + ESP8266 flashed from the Arduino IDE. On the Pi it is
+# one process (src/iot/court-box/src/court_pi): the relay half and the bridge, built from the
+# same sources, reading the GPIO relays and buttons, the I2C LCD and the UART scanner wired per
+# src/iot/court-box/lib/pi_hal/include/pi_hal/PinMap.h. README.md, "Raspberry Pi 5", is the
+# procedure; this file is what Portainer deploys.
+#
+# DEPLOY IT AS A SEPARATE PORTAINER STACK from docker-compose.prod.yml, built from this
+# repository (Portainer: Stacks -> Add stack -> Repository, compose path
+# docker-compose.court-pi.yml), or from a clone on the Pi:
+#
+#   COURT_DEVICE_API_KEY=<the club's device key> docker compose -f docker-compose.court-pi.yml up -d --build
+#
+# Separate because it is built from source on the Pi (the club stack pulls published images),
+# and because restarting the web stack must never switch a court's lights off — and vice versa.
+#
+# Two values, set in the stack's environment variables:
+#   COURT_DEVICE_API_KEY  required — admin -> Devices -> "Device API key" (the same key a
+#                         Mega/ESP box had in secrets.h). Never written into this file.
+#   COURT_API_BASE_URL    optional — http://127.0.0.1:8088, the club stack's gateway on this
+#                         same Pi, unless the API lives elsewhere. http://host[:port], no path.
+#
+# HOST NETWORKING, deliberately: the box's identity at the API is its MAC, and only the host's
+# network namespace shows the Pi's real eth0/wlan0 address — a bridge network would hand the box
+# a new random MAC on every redeploy, and the API would register a new device each time. It also
+# reaches the club stack's published gateway on 127.0.0.1:8088 without depending on that stack's
+# network existing. The box listens on nothing.
+#
+# No `privileged`: exactly four device nodes, every capability dropped.
+
+name: crusaders-court-box
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  court-box:
+    build:
+      context: src/iot
+      dockerfile: court-box/Dockerfile.pi
+      args:
+        BUILD_SHA: ${BUILD_SHA:-local}
+    image: crusaders-court-box:local
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      COURT_API_BASE_URL: ${COURT_API_BASE_URL:-http://127.0.0.1:8088}
+      COURT_DEVICE_API_KEY: ${COURT_DEVICE_API_KEY:?set COURT_DEVICE_API_KEY to the club's device key (admin, Devices)}
+      # Optional: the box's identity if this Pi's eth0/wlan0 MAC must not be used.
+      COURT_DEVICE_MAC: ${COURT_DEVICE_MAC:-}
+      # The kernel watchdog, kicked by the relay half every pass: a hung relay half reboots the
+      # Pi, and a rebooting Pi's SSR lines fall back to their pull-downs (dark).
+      COURT_WATCHDOG: /dev/watchdog
+      COURT_DATA_DIR: /var/lib/crusaders-court
+    devices:
+      # The Pi 5's header GPIO chip (RP1). It is gpiochip0 on current Raspberry Pi OS kernels and
+      # was gpiochip4 before 6.6; the box finds it by its label, so only the host path may change.
+      - ${COURT_GPIOCHIP_HOST:-/dev/gpiochip0}:/dev/gpiochip0
+      - /dev/i2c-1:/dev/i2c-1
+      - /dev/ttyAMA0:/dev/ttyAMA0
+      - /dev/watchdog:/dev/watchdog
+    volumes:
+      - court_data:/var/lib/crusaders-court
+    # A stop switches every court OFF and hands the lines back pulled down; give it the time a
+    # bridge pass in an HTTP call may need to finish.
+    stop_grace_period: 15s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+volumes:
+  court_data:

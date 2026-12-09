@@ -1,6 +1,6 @@
 .PHONY: install install-iot lint lint-backend lint-frontend lint-iot format-iot build build-iot \
         sweep-icloud \
-        test test-iot test-iot-asan test-integration test-integration-sharded test-classes test-e2e test-e2e-device complexity corpus-check device-replay-check \
+        test test-iot test-iot-asan test-integration test-integration-sharded test-classes test-e2e test-e2e-device test-e2e-pi test-pi-arm64 build-pi complexity corpus-check device-replay-check \
         arduino-export arduino-check flash-mega flash-bridge monitor-bridge \
         virt-up virt-down ci-status up down down-reset clean test-infra migrations-pending
 
@@ -173,7 +173,7 @@ build: lint build-iot
 # gitignored. That is what stops an image being built with a blank in it; it also
 # means this target cannot run on a fresh checkout until both exist.
 build-iot: sweep-icloud
-	$(PIO) run -d $(IOT_DIR)/court-box -e court_mega -e court_bridge -e simulator
+	$(PIO) run -d $(IOT_DIR)/court-box -e court_mega -e court_bridge -e simulator -e court_pi
 	$(PIO) run -d $(IOT_DIR)/door-gate -e door_gate -e simulator
 
 # Delete iCloud's fabricated `Name 2.h` / `program 3` copies from under src/iot.
@@ -531,6 +531,43 @@ test-e2e-device:
 	DOTNET="$${DOTNET:-dotnet}" PIO="$(PIO)" "$(PY)" test/e2e-device/scenario.py
 	"$(PIO)" run -d $(IOT_DIR)/door-gate -e simulator
 	DOTNET="$${DOTNET:-dotnet}" "$(PY)" test/e2e-device/door_evening.py
+	$(MAKE) test-e2e-pi
+
+# The Raspberry Pi 5 court box, end to end: the real court_pi binary (both halves —
+# the relay half and the bridge — as on the Pi) in --virtual mode against the real API
+# on a fresh Postgres database. Registration, an online activation, a walk-up bought
+# at the panel, an offline activation from the roster with the API down and its event
+# delivered when it is back, and a stop/start that goes dark and re-lights from the
+# box's own records. E2E_COURT_PI=<binary> runs another build of it (the arm64 one
+# behind a qemu-aarch64 wrapper, say). Same Postgres and DOTNET rules as
+# test-e2e-device above; test/e2e-device/README.md.
+test-e2e-pi:
+	"$(PIO)" run -d $(IOT_DIR)/court-box -e court_pi
+	DOTNET="$${DOTNET:-dotnet}" PIO="$(PIO)" "$(PY)" test/e2e-device/pi_box.py
+
+# The Pi build alone, with the host's compiler — on the Pi itself this IS the box
+# (src/iot/court-box/.pio/build/court_pi/program). The Docker image builds the same
+# environment (court-box/Dockerfile.pi).
+build-pi: sweep-icloud
+	$(PIO) run -d $(IOT_DIR)/court-box -e court_pi
+
+# The Pi 5's own CPU, from an x86 host: the court box and the pi_hal driver suite
+# cross-compiled for aarch64 (court-box/tools/aarch64_cross.py takes every flag from
+# the host environments) and run under qemu — the suite in full, then the box itself
+# in --virtual mode until it paints its landing and stops cleanly. Needs the
+# g++-aarch64-linux-gnu and qemu-user packages.
+QEMU_AARCH64 ?= qemu-aarch64 -L /usr/aarch64-linux-gnu
+PI_ARM64_BUILD = $(IOT_DIR)/court-box/.pio/build
+test-pi-arm64: sweep-icloud
+	$(PIO) run -d $(IOT_DIR)/court-box -e court_pi_arm64
+	$(PIO) test -d $(IOT_DIR)/court-box -e pi_hal_arm64 --without-testing
+	$(QEMU_AARCH64) $(PI_ARM64_BUILD)/pi_hal_arm64/program
+	(sleep 4; echo quit) | $(QEMU_AARCH64) $(PI_ARM64_BUILD)/court_pi_arm64/program --virtual \
+	  --api http://127.0.0.1:9 --key arm64-smoke --mac 02:00:00:00:00:64 \
+	  --data $(PI_ARM64_BUILD)/court_pi_arm64/smoke-data > $(PI_ARM64_BUILD)/court_pi_arm64/smoke.log 2>&1
+	grep -q 'SCAN YOUR QR' $(PI_ARM64_BUILD)/court_pi_arm64/smoke.log
+	grep -q 'stopped (signal)' $(PI_ARM64_BUILD)/court_pi_arm64/smoke.log
+	@echo "test-pi-arm64: the arm64 suite passed, and the arm64 box painted its landing and stopped cleanly"
 
 # Service virtualization as plain processes.
 #
