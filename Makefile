@@ -2,7 +2,8 @@
         sweep-icloud \
         test test-iot test-iot-asan test-integration test-integration-sharded test-classes test-e2e test-e2e-device test-e2e-pi test-pi-arm64 build-pi complexity corpus-check device-replay-check \
         arduino-export arduino-check flash-mega flash-bridge monitor-bridge \
-        virt-up virt-down ci-status up down down-reset clean test-infra migrations-pending
+        virt-up virt-down ci-status up down down-reset clean test-infra migrations-pending \
+        academy academy-install academy-shots academy-lint academy-test academy-build academy-e2e academy-serve
 
 # ---------------------------------------------------------------------------
 # IoT — one venv, several PlatformIO projects.
@@ -656,6 +657,41 @@ walk-smoke:
 walk-reset:
 	@echo "walk-reset: dropping every local compose volume — all local data is wiped."
 	docker compose down -v && docker compose up --build -d
+
+# ---------------------------------------------------------------------------
+# The academy — the product's training site, published to GitHub Pages by
+# .github/workflows/academy.yml. Sources are docs/academy/*.md; the site is src/academy; the
+# pictures are captured from the real frontend (src/frontend/academy-shots) against fixture
+# answers, so the capture needs the frontend installed and a Chromium, and no backend.
+#
+#   make academy          everything CI does, in order: lint, test, capture, strict build, browser test
+#   make academy-serve    the built site on http://localhost:5180
+ACADEMY_DIR = src/academy
+
+academy: academy-lint academy-test academy-shots academy-build academy-e2e
+
+academy-install:
+	cd src/frontend && npm ci --no-audit --no-fund
+	cd $(ACADEMY_DIR) && npm ci --no-audit --no-fund
+
+academy-shots:
+	cd src/frontend && npm run academy:shots
+
+academy-lint:
+	cd $(ACADEMY_DIR) && npm run content && npm run lint && npm run typecheck
+
+academy-test:
+	cd $(ACADEMY_DIR) && npm test
+
+# Strict: a lesson naming a screen that was not captured fails the build.
+academy-build:
+	cd $(ACADEMY_DIR) && ACADEMY_STRICT=1 npm run build
+
+academy-e2e:
+	cd $(ACADEMY_DIR) && npm run e2e
+
+academy-serve:
+	cd $(ACADEMY_DIR) && npx vite preview
 
 # Clean build artifacts
 clean:

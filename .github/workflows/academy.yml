@@ -1,0 +1,102 @@
+name: Academy
+
+# The Crusaders Academy on GitHub Pages: docs/academy/*.md built into src/academy, with every
+# screen captured from the real frontend against fixture answers (no backend, no secrets).
+# Pull requests build and test it; a push to main also publishes it. Push, PR and manual
+# dispatch only — never a schedule.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/academy/**"
+      - "src/academy/**"
+      - "src/frontend/**"
+      - ".github/workflows/academy.yml"
+  pull_request:
+    paths:
+      - "docs/academy/**"
+      - "src/academy/**"
+      - "src/frontend/**"
+      - ".github/workflows/academy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: academy-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and test the academy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            src/frontend/package-lock.json
+            src/academy/package-lock.json
+
+      - name: Install (the academy takes the frontend's Tailwind theme, and the capture drives the frontend)
+        run: make academy-install
+
+      - name: Install Chromium
+        working-directory: src/frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Lint and typecheck (zero warnings)
+        run: make academy-lint
+
+      - name: Unit tests (parser, progress, search)
+        run: make academy-test
+
+      - name: Capture every screen from the real frontend
+        run: make academy-shots
+
+      - name: Build the site (strict — every named screen must be captured)
+        run: make academy-build
+
+      - name: Browser test against the built site
+        run: make academy-e2e
+
+      - name: Keep the captures on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: academy-failure
+          path: |
+            src/frontend/test-results/
+            src/academy/test-results/
+            src/academy/public/shots/
+          if-no-files-found: ignore
+
+      - uses: actions/upload-pages-artifact@v5.0.0
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: src/academy/dist
+
+  deploy:
+    name: Publish to GitHub Pages
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v6.0.0
+      - id: deployment
+        uses: actions/deploy-pages@v5.0.1

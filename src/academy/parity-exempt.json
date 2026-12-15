@@ -1,0 +1,5 @@
+{
+  "$comment": "Screens and quoted labels the parity check (tools/parity.ts) may not find on its own. Every entry carries its reason; an entry whose screen no longer exists fails the build. Keep this list short: the default is that every screen has a lesson and every quote is in the source.",
+  "routes": [],
+  "quotes": []
+}
