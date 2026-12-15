@@ -255,6 +255,23 @@ function bookingDetail() {
   };
 }
 
+/** One of Thandi's coming games, as an admin opening it reads it. */
+function thandiGame(id: string, days: number, hh: number, mm: number, courtNo: number, partner: Person): Row {
+  return {
+    ...bookingDetail(),
+    booking_id: id, court_id: court(courtNo).id, court_name: `Court ${courtNo}`,
+    starts_at: clubAt(days, hh, mm), ends_at: clubAt(days, hh, mm + 45), sold_ends_at: clubAt(days, hh, mm + 45), split_mode: "equal",
+    viewer: { role: "admin", participant_id: null }, organiser: pub(PEOPLE.thandi),
+    players: [
+      seat(1, PEOPLE.thandi, { consented_minutes: 0, paid_minutes: 0, target_minutes: 0, share_minutes: 23 }),
+      seat(2, partner, { share_minutes: 22, consented_minutes: 22, paid_minutes: 22, target_minutes: 22 }),
+    ],
+    money: { price_minutes: 45, organiser_owed_minutes: 45, shares_received_minutes: 22, organiser_net_minutes: 23, unpaid_minutes: 0,
+      share_deadline: clubAt(days, hh + 2, mm + 45), is_split: true },
+    permissions: { can_invite: true, can_change_split: true, can_cancel: true, can_accept: false, can_decline: false, can_withdraw: false, withdraw_closes_at: null },
+  };
+}
+
 /** Thandi has asked Nomsa to make up a four on Friday evening. */
 function invite() {
   return {
@@ -424,7 +441,7 @@ const groupsOf = (i: number) => {
 function adminMemberRow(p: Person, i: number): Row {
   return {
     user_id: p.user_id, membership_id: `m0000000-0000-4000-8000-${p.user_id.slice(-12)}`, full_name: p.name, email: p.email,
-    membership_number: p.number, status: i === 13 ? "Pending" : i === 9 ? "Suspended" : "Active", email_verified: true,
+    membership_number: p.number, status: i === 13 ? "PendingApproval" : i === 9 ? "Suspended" : "Active", email_verified: true,
     balance_minutes: [270, 135, 420, 60, 0, 315, 90, 180, 45, 240, 600, 75, 150, 0, 210, 30][i] ?? 120,
     created_at: clubAt(-300 + i * 17, 10), photo_url: null, is_admin: false, admin_source: null, rejection_reason: null,
     groups: groupsOf(i),
@@ -528,7 +545,7 @@ const ADMIN_DAILY = Array.from({ length: 30 }, (_, i) => {
   const bookings = Math.round(18 * wave);
   return {
     date: clubDate(i - 29), top_ups_minutes: [600, 300, 900, 360, 0, 1200, 300][i % 7], booking_charges_minutes: bookings * 45,
-    refunds_minutes: -45 * (i % 3), penalties_minutes: 15 * (i % 2), adjustments_minutes: 0, reversals_minutes: 0,
+    refunds_minutes: 45 * (i % 3), penalties_minutes: 15 * (i % 2), adjustments_minutes: 0, reversals_minutes: 0,
     share_transfers_minutes: 0, net_movement_minutes: 0, bookings, no_shows: i % 4 === 0 ? 1 : 0,
   };
 });
@@ -637,7 +654,7 @@ function doorsView() {
 
 function change(i: number, over: Row): Row {
   return {
-    id: `cc000000-0000-4000-8000-00000000000${i}`, occurred_at: minutesAgo(i * 400), actor: { user_id: ADMIN, name: "Karen Jacobs", email: ADMIN_PROFILE.email },
+    id: `cc000000-0000-4000-8000-00000000000${i}`, occurred_at: minutesAgo([0, 90, 400, 1200, 1700][i]), actor: { user_id: ADMIN, name: "Karen Jacobs", email: ADMIN_PROFILE.email },
     area: "group", action: "group.updated", headline: "", subject: null, reason: null, changes: [], ...over,
   };
 }
@@ -740,7 +757,7 @@ function unsettled() {
     starts_at: clubAt(days, hh), ends_at: clubAt(days, hh, 45), charged_minutes: 45, member: pub(who), payer: null,
   });
   return { total: 2, lookback_days: 30, timezone: ZONE, next_cursor: null,
-    items: [row(1, PEOPLE.liam, -1, 7, 3), row(2, PEOPLE.yusuf, -4, 19, 2)] };
+    items: [row(1, PEOPLE.liam, -34, 7, 3), row(2, PEOPLE.yusuf, -38, 19, 2)] };
 }
 
 /** Every read the admin console makes, answered. */
@@ -760,6 +777,8 @@ export function adminRoutes(): ApiRoute[] {
     { path: "/api/v1/admin/mode", body: { mode: "live", club_name: "Crusaders Squash Club", demo: null } },
     { path: "/api/v1/admin/bookings/unsettled", body: unsettled() },
     { path: "/api/v1/admin/members/", body: MEMBERS },
+    { path: "/api/v1/bookings/tb-1", body: thandiGame("tb-1", 2, 17, 30, 3, PEOPLE.megan) },
+    { path: "/api/v1/bookings/tb-2", body: thandiGame("tb-2", 5, 7, 0, 1, PEOPLE.zanele) },
     { path: MEMBER_BASE, body: thandiDetail() },
     { path: `${MEMBER_BASE}/play`, body: { ...adminMemberPlay(), sessions_attended: 64, minutes_this_month: 450, minutes_all_time: 3120,
       current_streak_weeks: 9, matches_played: 27, matches_won: 17, matches_lost: 10, open_disputes: 0, badges_earned: 6 } },
@@ -783,7 +802,7 @@ export function adminRoutes(): ApiRoute[] {
     { path: "/api/v1/admin/reports/no-shows", body: { from: clubDate(-29), to: TODAY, total: 486, no_show: 9, no_show_pct: 1.9 } },
     { path: "/api/v1/admin/reports/daily", body: ADMIN_DAILY },
     { path: "/api/v1/admin/control-board", body: controlBoard() },
-    { path: "/api/v1/admin/control-board/stream-ticket", method: "POST", status: 503, body: { error: "stream_unavailable" } },
+    { path: "/api/v1/admin/control-board/stream-ticket", method: "POST", body: { ticket: "academy-demo", expires_in_seconds: 60 } },
     { path: "/api/v1/admin/devices/api-key", body: { api_key: "cmk_9F2Kq7Xd4bTn6Ls0", regenerated_at: "2026-09-01T08:30:00Z" } },
     { path: "/api/v1/admin/devices/", body: [...devices(), doorDevice()] },
     { path: "/api/v1/admin/courts/", body: COURTS.map((c) => ({ id: c.id, court_number: c.courtNumber, name: c.name, court_type: "Squash", is_active: true })) },
@@ -793,6 +812,18 @@ export function adminRoutes(): ApiRoute[] {
     { path: "/api/v1/admin/webhooks/", body: HOOKS },
     { path: "/api/v1/schedule", body: scheduleDay() },
   ];
+}
+
+/**
+ * The control board's live stream: one snapshot, so the board says it is live. (`serveApi` answers
+ * JSON only, so the spec serves this one itself.)
+ */
+export function controlBoardStream(): { path: string; contentType: string; body: string } {
+  return {
+    path: "/api/v1/admin/control-board/stream",
+    contentType: "text/event-stream",
+    body: `event: snapshot\ndata: ${JSON.stringify(controlBoard())}\n\n`,
+  };
 }
 
 /**

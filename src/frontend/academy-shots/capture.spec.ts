@@ -41,7 +41,6 @@ const LAPTOP_USE = {
 /** Error statuses a demo route gives ON PURPOSE (a live stream the screens fall back from). */
 const MEANT: readonly RegExp[] = [
   /^503 POST \/api\/v1\/wallet\/stream-ticket$/,
-  /^503 POST \/api\/v1\/admin\/control-board\/stream-ticket$/,
   // The device contract v3 routes the shared fixture answers 404 — what an API without them says.
   /^404 GET \/api\/v1\/admin\/devices\/(network|member-codes)/,
 ];
@@ -76,6 +75,8 @@ async function serveDemo(page: Page, own: ApiRoute[], base: ApiRoute[]): Promise
       await r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(q.answer(url.searchParams)) });
     });
   }
+  const stream = demo.controlBoardStream();
+  await page.route(`**${stream.path}?**`, (r) => r.fulfill({ status: 200, contentType: stream.contentType, body: stream.body }));
   return recorded;
 }
 
@@ -247,7 +248,14 @@ const PLANS: Record<string, Plan> = {
   "a-bookings": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/bookings"); } },
   "a-transactions": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/transactions"); } },
   "a-reports": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/reports"); } },
-  "a-control-board": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/monitoring"); } },
+  "a-control-board": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => {
+      await page.goto("/admin/monitoring");
+      await expect(page.getByText(/^Live · the club pushes changes/)).toBeVisible();
+    },
+  },
   "a-faults": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/monitoring/faults"); } },
   "a-devices": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/monitoring/devices"); } },
   "a-doors": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/monitoring/doors"); } },
