@@ -25,7 +25,6 @@ const OUT = resolve(HERE, "../../academy/public/shots");
 const PHONE = devices["Pixel 7"];
 const PHONE_USE = {
   viewport: PHONE.viewport,
-  screen: PHONE.screen,
   userAgent: PHONE.userAgent,
   isMobile: PHONE.isMobile,
   hasTouch: PHONE.hasTouch,
@@ -70,16 +69,26 @@ async function serveDemo(page: Page, own: ApiRoute[], base: ApiRoute[]): Promise
 }
 
 /** The screen is at rest: no route skeleton, spinner, busy region or error block, fonts in. */
-async function settle(page: Page, options: { allowEmpty?: boolean } = {}) {
+async function settle(page: Page, recorded: Recorded, options: { allowEmpty?: boolean } = {}) {
   await page.evaluate(() => document.fonts.ready.then(() => null));
-  const busy = page.locator(
-    '[data-slot="skeleton"]:visible, [data-slot="spinner"]:visible, [data-state-block="loading"], [aria-busy="true"]:visible, [data-testid="boot-splash"]',
-  );
-  await expect(busy).toHaveCount(0, { timeout: 15_000 });
-  await expect(page.locator('[data-state-block="error"], [data-chunk-unavailable], [role="alert"]:has-text("hit a problem")')).toHaveCount(0);
-  if (!options.allowEmpty) {
-    await expect(page.locator('main [data-state-block="empty"]:visible')).toHaveCount(0);
-  }
+  const unsettled = (allowEmpty: boolean) => page.evaluate((allowEmpty) => {
+    const visible = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+    };
+    const describe = (what: string) => (el: Element) =>
+      `${what}: <${el.tagName.toLowerCase()}> "${(el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 120)}"`;
+    const pick = (selector: string, what: string, needVisible = true) =>
+      [...document.querySelectorAll(selector)].filter((el) => !needVisible || visible(el)).map(describe(what));
+    return [
+      ...pick('[data-slot="skeleton"], [data-slot="spinner"], [aria-busy="true"], [data-testid="boot-splash"]', "busy"),
+      ...pick('[data-state-block="loading"]', "loading", false),
+      ...pick('[data-state-block="error"], [data-chunk-unavailable]', "error", false),
+      ...[...document.querySelectorAll('[role="alert"]')].filter((el) => /hit a problem/i.test(el.textContent ?? "")).map(describe("crash")),
+      ...(allowEmpty ? [] : pick('main [data-state-block="empty"]', "empty")),
+    ];
+  }, allowEmpty);
+  await expect.poll(async () => [...recorded.failures.map((f) => `unanswered: ${f}`), ...await unsettled(Boolean(options.allowEmpty))], { timeout: 15_000, message: "the screen settled" }).toEqual([]);
   // Late layout (a lazy chart, a scroll-into-view) lands, and images decode.
   await page.waitForTimeout(500);
   await page.evaluate(async () => {
@@ -96,7 +105,7 @@ async function checkWording(page: Page) {
 }
 
 async function capture(page: Page, shot: Shot, recorded: Recorded, options: { allowEmpty?: boolean } = {}) {
-  await settle(page, options);
+  await settle(page, recorded, options);
   await checkWording(page);
   expect(recorded.failures, "every API call the screen made was answered by the demo").toEqual([]);
   mkdirSync(OUT, { recursive: true });
@@ -233,6 +242,7 @@ const PLANS: Record<string, Plan> = {
 async function run(page: Page, shot: Shot) {
   const plan = PLANS[shot.key];
   expect(plan, `a plan for ${shot.key}`).toBeTruthy();
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
   await page.clock.setFixedTime(demo.NOW_MS);
   if (plan.signedIn) await signIn(page);
   const base = shot.device === "phone" ? demo.memberRoutes() : demo.adminRoutes();

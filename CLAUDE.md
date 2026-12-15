@@ -59,6 +59,7 @@ State these honestly rather than repeating the aspiration:
 - **Every "configurable" number is `tenant_settings.<key>`.** Never hardcode one.
 - **The booking grid shows photo + name only.** No email, phone or membership number visible to other players — this is *why* photo upload is mandatory at registration.
 - **Schema changes need an EF migration.** `EnsureCreated` is not a migration strategy for a money-handling system.
+- **The academy is kept at 100% parity with the product, in the same change.** The Crusaders Academy (`docs/academy/*.md` → `src/academy`, published to GitHub Pages by `.github/workflows/academy.yml` on every push to `main`) is the product's documentation and training — a Players path and an Administrators path. Anything that changes what a member or an admin can do or see — a screen, a label, a refusal, a limit, a route — changes its lesson in `docs/academy/`, and its captured screen in `src/frontend/academy-shots/`, before the change is done; a new screen gets a new lesson. The build enforces what it can mechanically (`src/academy/tools/parity.ts`): every route in `App.tsx` is named by a lesson, and every **"quoted"** on-screen label is found in the frontend's or the firmware's source; `parity-exempt.json` holds the reasoned exceptions and only ever shrinks. A red Academy run is a broken build, not a docs chore — an academy that describes yesterday's product is a defect that blocks the change.
 
 ## Conventions and non-obvious rules
 
@@ -82,6 +83,8 @@ make arduino-export # regenerate every firmware project's arduino/ from the Plat
 make arduino-check  # regenerate and fail if the committed sketches are stale
 make test-infra     # compose files, the publish/promote rules, the backup service run for real (needs Docker for that tier)
 make migrations-pending REF=<commit> PSQL="<command that runs psql>"  # what a redeploy would migrate
+make academy        # the academy as CI builds it: lint, unit tests, capture every screen, strict build (parity), browser test
+make academy-serve  # the built academy on http://localhost:5180
 make up / make down / make down-reset / make clean
 ```
 
@@ -101,12 +104,14 @@ MailHog serves local mail on `:8025`. There is no `scripts/` directory — the `
 - `docs/system-blueprint.html` — a self-contained interactive one-page design of the whole system (topology, wiring and DIP modes, firmware split, serial protocol with a live frame builder, the device API, backend invariants, ERD, deploy chain). Regenerate it when specs or decisions change and republish to the same hosted artifact URL so the link stays stable — the URL itself is recorded in `MEMORY.md`'s state topic.
 - `docs/reviews/adversarial-e2e-review.md` — the one adversarial review kept as evidence. Its finding ids are the dictionary `test/e2e-device/` and the go-live checklist decode against. **`docs/reviews/` is not an archive**: a review's durable content is promoted into `MEMORY.md`'s topic store and the report deleted.
 - `docs/charter.md` — project charter.
+- `docs/academy/` — **the academy's source**: `players.md` (`PLY-nn`) and `admins.md` (`ADM-nn`), one flow per task in the format its `README.md` fixes, quoting the app word for word. Published at `https://frostaura.github.io/technologies.crusaders.squash-control-system/`.
 
 ## Never do this
 
 - **Never treat `docs/development-plan.md`'s phase statuses as ground truth.** Grep the code before building anything it calls unbuilt.
 - **Never introduce a stored balance field**, however tempting for query performance.
 - **Never merge a change touching a tenant-scoped table without a cross-tenant injection test.**
+- **Never ship a change to a screen without its academy lesson**, and never add to `src/academy/parity-exempt.json` to get a red Academy run green — correct the lesson.
 - **Never commit `.env`, and never paste a value out of it into a context file, a report or a commit message.** It holds live credentials of several kinds; the inventory — variable names only — is on `MEMORY.md`'s watch list.
 - **Never add a ledger field whose name implies one unit while the column holds another.** That bug has been shipped here once and cost a rename across the schema, every wire key and the UI. A field mixing minutes and rand is a money-correctness defect, not a naming preference.
 

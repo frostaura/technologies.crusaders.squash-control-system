@@ -1,4 +1,4 @@
-import { defineConfig, devices } from "@playwright/test";
+import { defineConfig } from "@playwright/test";
 
 /**
  * The academy's screenshot suite (`npm run academy:shots`).
@@ -46,7 +46,7 @@ export default defineConfig({
     baseURL: process.env.E2E_BASE_URL ?? LOCAL_URL,
     timezoneId: BROWSER_ZONE,
     colorScheme: "light",
-    reducedMotion: "reduce",
+    contextOptions: { reducedMotion: "reduce" },
     trace: "retain-on-failure",
     launchOptions,
   },

@@ -19,7 +19,7 @@ From applying for an account to your first look around the app.
   2. Fill in **"Full name"**, **"Email"**, **"Membership number"** (**"As issued by the club — it's on your membership card."**) and **"Password"** (**"At least 8 characters."**).
   3. Under **"Photo of yourself"**, tap **"Take or choose a photo"** and pick a clear photo of your face. While it is prepared you see **"Preparing your photo…"**, then **"Photo ready"**.
   4. Tap **"Submit application"**. The screen changes to **"Check your inbox"** with three numbered steps: open the emailed link, the club checks your membership number, and a second email arrives once you are approved.
-  5. Open the email and tap its link. The app opens on **"Email confirmed"** and tells you somebody at the club now checks your membership number. Tap **"Back to sign in"**.
+  5. Open the email and tap its link (`/verify-email/{token}`). The app opens on **"Email confirmed"** and tells you somebody at the club now checks your membership number. Tap **"Back to sign in"**.
   6. Wait for the approval email. The screen says approving **"usually takes a day or two. Nothing else is needed from you in the meantime."**
 - **You know it worked when:** The confirmation link shows **"Email confirmed"**, and later the approval email arrives and you can sign in (PLY-02).
 - **Variations and refusals:**
@@ -45,8 +45,8 @@ From applying for an account to your first look around the app.
   1. Open **"Sign in"**. Enter **"Email"** and **"Password"**, then tap **"Sign in"**.
   2. If this phone has a passkey for your account, tap **"Sign in with a passkey"** at the top instead and confirm with your face, fingerprint or screen lock.
   3. You land on **"My Code"**. The first time, the app takes you to the welcome walk instead (PLY-03).
-  4. Forgotten your password? Tap **"Forgot password?"**. On **"Reset your password"**, enter your email and tap **"Send reset link"**.
-  5. The screen says **"Check your inbox"**: the link **"works once, and expires in an hour."** Open it to reach **"Choose a new password"**.
+  4. Forgotten your password? Tap **"Forgot password?"**. On **"Reset your password"** (`/forgot-password`), enter your email and tap **"Send reset link"**.
+  5. The screen says **"Check your inbox"**: the link **"works once, and expires in an hour."** Open it to reach **"Choose a new password"** (`/reset-password/{token}`).
   6. Fill in **"New password"** and **"Confirm new password"**, then tap **"Set new password"**. You see **"Password updated"**; tap **"Sign in"**.
 - **You know it worked when:** You are on **"My Code"** with your pass showing, or on **"Password updated"** after a reset.
 - **Variations and refusals:**
@@ -213,7 +213,7 @@ The grid shows every court for the day; a booking costs exactly its playing minu
   - Not enough minutes: **"You need N minutes more"** — **"Buy a package, then book — a member's balance can't go below zero."**, with **"Buy minutes"**. On the grid: **"You have no minutes left, so you can't book yet."**
   - Booking a slot that starts inside the cancellation window: **"This starts in 20 minutes — already inside the cancellation window, so cancelling it would keep 50%."**
   - Taken a moment ago: **"Someone just took that slot. The schedule behind this is up to date now — pick another time."**
-  - Daily limit: the cell reads **"Your limit"**; a refusal names the figures, for example **"You've booked all your slots for that day — … Cancel one, or pick another day."**
+  - Daily limit: the cell reads **"Your limit"**; a refusal names your booked slots and your limit for that day, counts the games you said yes to, and ends **"Cancel one, or pick another day."**
   - Peak time held for league or senior members: **"… is reserved for league and senior members until … before the slot."**
   - Too far ahead: **"That day isn't open for booking yet. Try a date closer to today."**
   - Suspended: **"Your membership is suspended, so you can't book. Speak to the club to have it restored."**
@@ -241,7 +241,7 @@ The grid shows every court for the day; a booking costs exactly its playing minu
   - **"Clear selection"** (the ×) or **"Stop selecting"** leaves the mode; changing day clears it (**"Selection cleared — you changed day."**).
   - Over your daily limit: **"That's N slots — your daily limit today. Untick one to choose a different time."** (short form: **"Limit reached: N slots today."**).
   - Ticking your own bookings too adds **"Cancel booking"** / **"Cancel N bookings"** to the bar (PLY-10).
-  - Some slots not bookable: **"N slots can't be booked and are left out."**; none: **"None of these slots can be booked right now."**
+  - Some slots not bookable: **"2 slots can't be booked and are left out."**; none: **"None of these slots can be booked right now."**
   - Running out part-way: **"You ran out of minutes part-way, so the rest weren't tried. Buy a package, then try again — the ones already booked won't be charged twice."**
   - Each row of the result says **"Booked"** or **"Not booked"** with its reason, for example **"Someone else just took it."** or **"Not enough minutes."**
 - **Where:** `pages/Schedule.tsx`, `lib/useGridInteractions.ts`, `lib/gridSelection.ts`, `components/bookings/BulkResults.tsx`, `lib/bookingsCopy.ts`; `POST /api/v1/bookings/bulk`
@@ -264,7 +264,7 @@ The grid shows every court for the day; a booking costs exactly its playing minu
 - **Variations and refusals:**
   - Inside the window: **"This is inside the late-cancellation window, so N% is kept as a penalty."**; the result reads **"… back, … penalty kept"**.
   - Already checked in: **"You've checked in to this booking, so it can't be cancelled — the court is yours until it ends. If something's wrong, speak to the club."** If a partner scanned, they are named instead of "You've".
-  - A split booking: **"Cancelling now is free — nothing is kept: Sam gets their share back, and the rest goes back to your balance."** and **"Any late-cancellation penalty is yours alone — it isn't split."**
+  - A split booking: the line starts **"Cancelling now is free — nothing is kept:"**, names each partner (**"Sam gets their share back"**) and says the rest goes back to your balance; the sheet also says **"Any late-cancellation penalty is yours alone — it isn't split."**
   - Quote not readable: **"Couldn't work out what cancelling costs. You can still cancel — the club works it out — or try again."**
   - Already started: **"That booking has already started, so it can't be cancelled."**
   - Cancelled by the club: **"The club cancelled this game."**, with **"Reason: …"** when one was given.
@@ -380,7 +380,7 @@ Up to four players on a court, two a side, with the cost split between you in wh
   - Unpaid share: **"Sam hasn't paid yet — their share lapses to you if unpaid by …"**.
   - No more reminders: **"There's nothing to remind them about — they've answered and paid."**
   - Game over or closed: **"This game can't change any more — it has finished, been cancelled, or its shares have closed."**
-  - Someone paid at the box: **"Someone else paid for this court at the court box, so its players can't change here."**
+  - Someone paid at the box: **"Someone else paid for this booking at the court, so its players can't change here."**
 - **Where:** `pages/BookingDetail.tsx`, `components/players/detail/OrganiserActions.tsx`, `components/players/detail/PlayerChips.tsx`, `components/players/detail/MoneyPanel.tsx`, `components/players/detail/LeftToCover.tsx`, `lib/playersCopy.ts`; `POST /api/v1/bookings/{bookingId}/players`, `POST /api/v1/bookings/{bookingId}/players/{participantId}/nudge`, `POST /api/v1/bookings/{bookingId}/players/{participantId}/link`, `DELETE /api/v1/bookings/{bookingId}/players/{participantId}`, `PUT /api/v1/bookings/{bookingId}/split`
 
 ### PLY-15 Answer an invite to a game
