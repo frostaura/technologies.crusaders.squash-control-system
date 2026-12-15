@@ -1,0 +1,256 @@
+import { mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { devices, type Page } from "@playwright/test";
+import { SESSION_ANON, memberCodeRoutes, serveApi, signIn, singleTap, test, expect, type ApiRoute } from "../e2e/fixtures";
+import { SHOTS, type Shot } from "./shots";
+import * as demo from "./demoData";
+
+/**
+ * The academy's screenshots: one test per key in `SHOTS`, each serving friendly demo data for
+ * Crusaders Squash Club, opening its screen, waiting for it to settle, and writing
+ * `src/academy/public/shots/<key>.png`.
+ *
+ * <p>
+ * <b>A shot of a broken page fails.</b> Every API call the screen makes must be answered by the
+ * demo routes — the shared fixture's strict 501 is recorded, as is any other error status the
+ * demo did not mean to give — and the screen must show no error, loading or empty state before it
+ * is captured. Only a shot that was asked to show an empty state may show one.
+ * </p>
+ */
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const OUT = resolve(HERE, "../../academy/public/shots");
+
+const PHONE = devices["Pixel 7"];
+const PHONE_USE = {
+  viewport: PHONE.viewport,
+  screen: PHONE.screen,
+  userAgent: PHONE.userAgent,
+  isMobile: PHONE.isMobile,
+  hasTouch: PHONE.hasTouch,
+  deviceScaleFactor: Math.min(PHONE.deviceScaleFactor, 2),
+};
+const LAPTOP_USE = {
+  viewport: { width: 1280, height: 800 },
+  screen: { width: 1280, height: 800 },
+  deviceScaleFactor: 1,
+  isMobile: false,
+  hasTouch: false,
+};
+
+/** Error statuses a demo route gives ON PURPOSE (a live stream the screens fall back from). */
+const MEANT: readonly RegExp[] = [
+  /^503 POST \/api\/v1\/wallet\/stream-ticket$/,
+  /^503 POST \/api\/v1\/admin\/control-board\/stream-ticket$/,
+  // The device contract v3 routes the shared fixture answers 404 — what an API without them says.
+  /^404 GET \/api\/v1\/admin\/devices\/(network|member-codes)/,
+];
+
+type Recorded = { failures: string[] };
+
+/**
+ * `serveApi` with the demo's routes, plus a record of every answer that would make the shot a
+ * picture of a broken page. A shot's own routes come first and win over the shared table for the
+ * same method and path.
+ */
+async function serveDemo(page: Page, own: ApiRoute[], base: ApiRoute[]): Promise<Recorded> {
+  const key = (r: ApiRoute) => `${(r.method ?? "GET").toUpperCase()} ${r.path}`;
+  const mine = new Set(own.map(key));
+  const routes = [...own, ...base.filter((r) => !mine.has(key(r)))];
+  const recorded: Recorded = { failures: [] };
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (!url.pathname.startsWith("/api/")) return;
+    const line = `${response.status()} ${response.request().method()} ${url.pathname}`;
+    if (response.status() >= 400 && !MEANT.some((m) => m.test(line))) recorded.failures.push(line);
+  });
+  await serveApi(page, routes);
+  return recorded;
+}
+
+/** The screen is at rest: no route skeleton, spinner, busy region or error block, fonts in. */
+async function settle(page: Page, options: { allowEmpty?: boolean } = {}) {
+  await page.evaluate(() => document.fonts.ready.then(() => null));
+  const busy = page.locator(
+    '[data-slot="skeleton"]:visible, [data-slot="spinner"]:visible, [data-state-block="loading"], [aria-busy="true"]:visible, [data-testid="boot-splash"]',
+  );
+  await expect(busy).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.locator('[data-state-block="error"], [data-chunk-unavailable], [role="alert"]:has-text("hit a problem")')).toHaveCount(0);
+  if (!options.allowEmpty) {
+    await expect(page.locator('main [data-state-block="empty"]:visible')).toHaveCount(0);
+  }
+  // Late layout (a lazy chart, a scroll-into-view) lands, and images decode.
+  await page.waitForTimeout(500);
+  await page.evaluate(async () => {
+    await Promise.all([...document.images].map((img) => (img.complete ? null : img.decode().catch(() => null))));
+  });
+  await page.evaluate(() => document.fonts.ready.then(() => null));
+}
+
+/** Nothing the shot shows may say "credit" or carry the fixture's "no route" answer. */
+async function checkWording(page: Page) {
+  const text = await page.evaluate(() => document.body.innerText);
+  expect(text, "the fixture's 501 answer leaked into the screen").not.toMatch(/no route for/i);
+  expect(text, "no 'credit' wording in the product").not.toMatch(/\bcredits?\b|\bcr\b/i);
+}
+
+async function capture(page: Page, shot: Shot, recorded: Recorded, options: { allowEmpty?: boolean } = {}) {
+  await settle(page, options);
+  await checkWording(page);
+  expect(recorded.failures, "every API call the screen made was answered by the demo").toEqual([]);
+  mkdirSync(OUT, { recursive: true });
+  await page.screenshot({ path: resolve(OUT, `${shot.key}.png`), animations: "disabled", caret: "hide" });
+}
+
+type Plan = {
+  signedIn: boolean;
+  routes: ApiRoute[];
+  go: (page: Page) => Promise<void>;
+  allowEmpty?: boolean;
+};
+
+const route = (path: string, body: unknown, method = "GET"): ApiRoute => ({ path, body, method });
+
+/** What each shot serves and where it goes. */
+const PLANS: Record<string, Plan> = {
+  "m-login": {
+    signedIn: false,
+    routes: [route("/api/v1/whoami", SESSION_ANON), route("/api/v1/session", SESSION_ANON)],
+    go: async (page) => {
+      await page.goto("/login");
+      await expect(page.getByRole("button", { name: /sign in/i }).first()).toBeVisible();
+    },
+  },
+  "m-register": {
+    signedIn: false,
+    routes: [route("/api/v1/whoami", SESSION_ANON), route("/api/v1/session", SESSION_ANON)],
+    go: async (page) => {
+      await page.goto("/register");
+      await expect(page.locator("main form, main").first()).toBeVisible();
+    },
+  },
+  "m-get-started": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => { await page.goto("/get-started"); },
+  },
+  "m-how-it-works": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => { await page.goto("/how-it-works"); },
+  },
+  "m-my-code": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => {
+      await page.goto("/my-code");
+      await expect(page.getByRole("article", { name: "Your member pass" })).toBeVisible();
+      await expect(page.getByLabel("Your code", { exact: true })).toHaveText(/\S/);
+    },
+  },
+  "m-bookings": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => {
+      await page.goto("/bookings");
+      await page.locator('[role="grid"]').first().waitFor();
+      await page.locator('[role="grid"] button[aria-label^="Book "]').first().waitFor();
+    },
+  },
+  "m-book-sheet": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => {
+      await page.goto("/bookings");
+      await singleTap(page);
+      await page.locator('[role="grid"] button[aria-label^="Book "]').first().click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+    },
+  },
+  "m-booking-detail": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => { await page.goto(`/bookings/${demo.BOOKING}`); },
+  },
+  "m-invites": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => { await page.goto("/bookings/invites"); },
+  },
+  "m-inbox": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => { await page.goto("/inbox"); },
+  },
+  "m-wallet": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => { await page.goto("/wallet"); },
+  },
+  "m-buy": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => { await page.goto("/wallet/buy"); },
+  },
+  "m-activity": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => { await page.goto("/wallet/activity"); },
+  },
+  "m-profile": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => { await page.goto("/profile"); },
+  },
+  "m-results": {
+    signedIn: true,
+    routes: [],
+    go: async (page) => { await page.goto("/profile/results"); },
+  },
+
+  "a-overview": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin"); } },
+  "a-members": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/members"); } },
+  "a-member-detail": { signedIn: true, routes: [], go: async (page) => { await page.goto(`/admin/members/${demo.FOCUS_MEMBER}`); } },
+  "a-member-wallet": { signedIn: true, routes: [], go: async (page) => { await page.goto(`/admin/members/${demo.FOCUS_MEMBER}/wallet`); } },
+  "a-groups": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/groups"); } },
+  "a-packages": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/packages"); } },
+  "a-bookings": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/bookings"); } },
+  "a-transactions": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/transactions"); } },
+  "a-reports": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/reports"); } },
+  "a-control-board": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/monitoring"); } },
+  "a-faults": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/monitoring/faults"); } },
+  "a-devices": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/monitoring/devices"); } },
+  "a-doors": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/monitoring/doors"); } },
+  "a-changes": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/monitoring/changes"); } },
+  "a-schedules": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/schedules"); } },
+  "a-courts": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/courts"); } },
+  "a-settings": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/settings"); } },
+  "a-webhooks": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/webhooks"); } },
+  "a-results": { signedIn: true, routes: [], go: async (page) => { await page.goto("/admin/results"); } },
+};
+
+async function run(page: Page, shot: Shot) {
+  const plan = PLANS[shot.key];
+  expect(plan, `a plan for ${shot.key}`).toBeTruthy();
+  await page.clock.setFixedTime(demo.NOW_MS);
+  if (plan.signedIn) await signIn(page);
+  const base = shot.device === "phone" ? demo.memberRoutes() : demo.adminRoutes();
+  const recorded = await serveDemo(page, [...plan.routes, ...memberCodeRoutes()], base);
+  await plan.go(page);
+  await capture(page, shot, recorded, { allowEmpty: plan.allowEmpty });
+}
+
+test.describe("phone — a member", () => {
+  test.use(PHONE_USE);
+  for (const shot of SHOTS.filter((s) => s.device === "phone")) {
+    test(`${shot.key}: ${shot.title}`, async ({ page }) => { await run(page, shot); });
+  }
+});
+
+test.describe("laptop — an administrator", () => {
+  test.use(LAPTOP_USE);
+  for (const shot of SHOTS.filter((s) => s.device === "laptop")) {
+    test(`${shot.key}: ${shot.title}`, async ({ page }) => { await run(page, shot); });
+  }
+});

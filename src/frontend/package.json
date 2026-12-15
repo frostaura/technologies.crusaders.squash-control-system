@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "test": "vitest",
     "e2e:real": "playwright test -c playwright.real.config.ts",
+    "academy:shots": "playwright test -c playwright.academy.config.ts",
     "icons": "node tools/generate-icons.mjs"
   },
   "dependencies": {
