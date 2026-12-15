@@ -2,7 +2,9 @@ import { useEffect } from "react";
 import { Shell } from "./components/Shell";
 import { content } from "./lib/content";
 import { useRoute } from "./lib/router";
+import { conceptById } from "./alternatives/catalog";
 import { AboutPage } from "./pages/AboutPage";
+import { AlternativePage, AlternativesPage } from "./pages/AlternativesPage";
 import { FlowPage } from "./pages/FlowPage";
 import { HomePage } from "./pages/HomePage";
 import { MissingPage } from "./pages/MissingPage";
@@ -45,6 +47,16 @@ export function App() {
       page = <AboutPage />;
       title = "About · Crusaders Academy";
       break;
+    case "alternatives":
+      page = <AlternativesPage />;
+      title = "Alternative interfaces · Crusaders Academy";
+      break;
+    case "alternative": {
+      const c = conceptById(route.id);
+      page = c ? <AlternativePage key={c.id} concept={c} /> : <MissingPage what={`an alternative called "${route.id}"`} />;
+      if (c) title = `${c.name} · Alternative interfaces · Crusaders Academy`;
+      break;
+    }
     default:
       page = <MissingPage what="that page" />;
   }

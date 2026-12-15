@@ -9,6 +9,8 @@ import { useEffect, useState } from "react";
  *   #/flow/PLY-03/step/2       a flow, at step 2 (1-based) — the step is the address
  *   #/search?q=…               search
  *   #/about                    about this academy
+ *   #/alternatives             alternative interfaces (proposals, not the product)
+ *   #/alternatives/ask         one alternative, with its working prototype
  */
 export type Route =
   | { name: "home" }
@@ -16,6 +18,8 @@ export type Route =
   | { name: "flow"; id: string; step: number }
   | { name: "search"; q: string }
   | { name: "about" }
+  | { name: "alternatives" }
+  | { name: "alternative"; id: string }
   | { name: "missing"; hash: string };
 
 export function parseHash(hash: string): Route {
@@ -32,6 +36,8 @@ export function parseHash(hash: string): Route {
   }
   if (parts[0] === "search" && parts.length === 1) return { name: "search", q: new URLSearchParams(query).get("q") ?? "" };
   if (parts[0] === "about" && parts.length === 1) return { name: "about" };
+  if (parts[0] === "alternatives" && parts.length === 1) return { name: "alternatives" };
+  if (parts[0] === "alternatives" && parts.length === 2) return { name: "alternative", id: parts[1] };
   return { name: "missing", hash: raw };
 }
 
@@ -41,6 +47,8 @@ export const href = {
   flow: (id: string, step?: number) => (step && step > 1 ? `#/flow/${id}/step/${step}` : `#/flow/${id}`),
   search: (q = "") => (q ? `#/search?q=${encodeURIComponent(q)}` : "#/search"),
   about: () => "#/about",
+  alternatives: () => "#/alternatives",
+  alternative: (id: string) => `#/alternatives/${id}`,
 };
 
 export function go(to: string, replace = false) {

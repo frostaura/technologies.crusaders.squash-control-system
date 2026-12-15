@@ -46,6 +46,7 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
           <nav aria-label="Learning paths" className="order-last -mx-3 flex w-full flex-wrap items-center gap-1 sm:order-none sm:mx-0 sm:w-auto">
             {nav(href.path("players"), "Players", here("path", "players") === "page" || flowPath === "players")}
             {nav(href.path("admins"), "Administrators", here("path", "admins") === "page" || flowPath === "admins")}
+            {nav(href.alternatives(), "Alternatives", route.name === "alternatives" || route.name === "alternative")}
             {nav(href.search(), "Search", route.name === "search")}
             {nav(href.about(), "About", route.name === "about")}
           </nav>
