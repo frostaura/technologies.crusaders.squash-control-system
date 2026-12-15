@@ -264,7 +264,7 @@ The grid shows every court for the day; a booking costs exactly its playing minu
 - **Variations and refusals:**
   - Inside the window: **"This is inside the late-cancellation window, so N% is kept as a penalty."**; the result reads **"… back, … penalty kept"**.
   - Already checked in: **"You've checked in to this booking, so it can't be cancelled — the court is yours until it ends. If something's wrong, speak to the club."** If a partner scanned, they are named instead of "You've".
-  - A split booking: the line starts **"Cancelling now is free — nothing is kept:"**, names each partner (**"Sam gets their share back"**) and says the rest goes back to your balance; the sheet also says **"Any late-cancellation penalty is yours alone — it isn't split."**
+  - A split booking: the line starts **"Cancelling now is free — nothing is kept:"**, names each partner (**"Sam gets their share back"**) and says the rest goes back to your balance; the booking page also says **"Any late-cancellation penalty is yours alone — it isn't split."**
   - Quote not readable: **"Couldn't work out what cancelling costs. You can still cancel — the club works it out — or try again."**
   - Already started: **"That booking has already started, so it can't be cancelled."**
   - Cancelled by the club: **"The club cancelled this game."**, with **"Reason: …"** when one was given.

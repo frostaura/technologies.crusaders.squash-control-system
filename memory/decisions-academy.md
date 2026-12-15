@@ -1,6 +1,6 @@
 ---
 name: technologies-crusaders-squash-control-system-decisions-academy
-description: "The Crusaders Academy (2026-12-15): Players + Administrators paths from docs/academy, captured screens, Pages on push to main; parity with the product enforced by the build (every route taught, every quote in source). Pages must be switched on once by Dean."
+description: "The Crusaders Academy (2026-12-15): Players + Administrators paths from docs/academy, captured screens, Pages on push to main; parity with the product enforced by the build (every route taught, every quote in source). Pages source set to GitHub Actions by Dean (2026-12-15)."
 type: decision
 last_verified: 2026-12-15
 ---
@@ -43,9 +43,8 @@ with the product, as the default way the project is maintained.** Hence:
   but to its own files.
 
 **Not done / open.**
-- **GitHub Pages is not yet switched on for the repository.** It cannot be from an agent session
-  (the Pages settings API is not reachable through the session proxy). Dean: Settings → Pages →
-  Build and deployment → Source: **GitHub Actions**, once. Until then the deploy job fails at
-  `deploy-pages` while the build job still proves the academy.
+- **GitHub Pages: source set to GitHub Actions by Dean on 2026-12-15** (an agent session cannot
+  reach the Pages settings API through its proxy). Not re-inspected from here for the same reason;
+  the first push to `main` after this lands is the first publish — check its `deploy` job.
 - No PDF, no live console, no per-step pictures (Endgame has all three); add them only if the
   product's capability count grows to need them.

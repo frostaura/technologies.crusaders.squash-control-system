@@ -137,7 +137,7 @@ export function prepareCorpus(files: string[]): Corpus {
     for (const body of templateBodies(code)) {
       const fixed = body.split("\u0000");
       if (fixed.length < 2 || fixed.join("").replace(/[^A-Za-z]/g, "").length < 12) continue;
-      templates.push(new RegExp(fixed.map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".{1,80}?")));
+      templates.push(new RegExp(fixed.map((f) => f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".{0,80}?")));
     }
   }
   return { text: texts.join("\n"), templates };

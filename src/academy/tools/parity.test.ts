@@ -54,6 +54,11 @@ describe("every quoted word is real", () => {
     expect(check("30 minutes added to your wallet.")).toEqual([]);
   });
 
+  it("accepts a template whose last value is empty", () => {
+    const c = prepareCorpus(["const t = (x: string, y: string) => `Peak hours are kept for ${x}${y}`;"]);
+    expect(missingQuotes([flow({ whatYouLearn: `**\"Peak hours are kept for members\"**` })], c, NONE)).toEqual([]);
+  });
+
   it("refuses words the app does not say", () => {
     expect(check("Cancelling now costs nothing — every minute goes back to your balance.")).toHaveLength(1);
     expect(check("Your court is booked.")).toEqual([{ flow: "PLY-01", quote: "Your court is booked." }]);
