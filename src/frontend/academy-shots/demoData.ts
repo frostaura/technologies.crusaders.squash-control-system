@@ -803,7 +803,7 @@ export function adminRoutes(): ApiRoute[] {
     { path: "/api/v1/admin/reports/daily", body: ADMIN_DAILY },
     { path: "/api/v1/admin/control-board", body: controlBoard() },
     { path: "/api/v1/admin/control-board/stream-ticket", method: "POST", body: { ticket: "academy-demo", expires_in_seconds: 60 } },
-    { path: "/api/v1/admin/devices/api-key", body: { api_key: "cmk_9F2Kq7Xd4bTn6Ls0", regenerated_at: "2026-09-01T08:30:00Z" } },
+    { path: "/api/v1/admin/devices/api-key", body: { api_key: "cmk_academy_demo_key", regenerated_at: "2026-09-01T08:30:00Z" } },
     { path: "/api/v1/admin/devices/", body: [...devices(), doorDevice()] },
     { path: "/api/v1/admin/courts/", body: COURTS.map((c) => ({ id: c.id, court_number: c.courtNumber, name: c.name, court_type: "Squash", is_active: true })) },
     { path: "/api/v1/admin/monitoring/errors", body: faults() },
