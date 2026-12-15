@@ -12,8 +12,10 @@
 #include <string.h>
 #include <unity.h>
 
+#include "bridgelogic/CfgDrain.h"
 #include "bridgelogic/MegaLink.h"
 #include "bridgelogic/MegaTx.h"
+#include "bridgelogic/RemoteOff.h"
 #include "bridgelogic/V3Heartbeat.h"
 #include "courtlogic/CourtBox.h"
 #include "fakes/FakeButtons.h"
@@ -338,6 +340,140 @@ void test_a_tagged_on_lights_the_real_mega_and_is_acknowledged(void) {
   TEST_ASSERT_EQUAL_INT8(1, p.tx.ackedLayout());
 }
 
+// --- the !CFG set, owed and drained (bridge 3.2.0) ----------------------------
+
+/// What sendMegaSettings + pumpMegaV3 do: queue the owed `!CFG`s while the
+/// drain allows; a refusal leaves the key owed. Returns the refusals.
+uint8_t drainCfg(bridgelogic::CfgDrain& drain, bridgelogic::MegaTx& tx, const bridgelogic::MegaConfig& cfg,
+                 uint32_t nowMs) {
+  uint8_t refused = 0U;
+  uint8_t index = 0U;
+  while (drain.next(tx.pendingCount(), index)) {
+    if (!tx.command(proto::Frame::cfg(0U, cfg.items[index].key, cfg.items[index].value), nowMs)) {
+      ++refused;
+      break;
+    }
+    drain.sent(index);
+  }
+  return refused;
+}
+
+// The Pi, 2026-12-09: 53+ `relay_cmd_dropped` within minutes of acknowledging
+// a box. Every accepted beat queued all seventeen `!CFG`s against MegaTx's
+// eight acknowledged-command slots: nine refused (each noted as the critical
+// fault), and a scan's `!ON` in that pass found no slot.
+void test_seventeen_cfgs_leave_room_for_a_scans_on_and_all_reach_the_mega(void) {
+  const bridgelogic::MegaConfig cfg = bridgelogic::defaultMegaConfig();
+  TEST_ASSERT_EQUAL_UINT8(bridgelogic::kMegaCfgKeys, cfg.count);
+  {
+    // The 3.1.1 burst, for the record of what the drain replaces.
+    bridgelogic::MegaTx burst;
+    burst.setMegaVersion("3.0.0");
+    uint8_t refused = 0U;
+    for (uint8_t i = 0U; i < cfg.count; ++i) {
+      refused = static_cast<uint8_t>(
+          refused +
+          (burst.command(proto::Frame::cfg(0U, cfg.items[i].key, cfg.items[i].value), 0U) ? 0U : 1U));
+    }
+    TEST_ASSERT_EQUAL_UINT8(9U, refused);
+    TEST_ASSERT_FALSE(burst.command(proto::Frame::on(proto::Court::B, 2700U), 0U));
+  }
+  Pair p;
+  bridgelogic::CfgDrain drain;
+  drain.oweAll(cfg.count);
+  TEST_ASSERT_EQUAL_UINT8(0U, drainCfg(drain, p.tx, cfg, p.now));
+  TEST_ASSERT_EQUAL_UINT8(bridgelogic::CfgDrain::kCfgSlots, p.tx.pendingCount());
+  // The same pass: a member's scan lights court B, its !AUTH behind it, and a
+  // relay frame besides — none refused.
+  TEST_ASSERT_TRUE(p.tx.command(proto::Frame::on(proto::Court::B, 2700U), p.now));
+  TEST_ASSERT_TRUE(p.tx.command(proto::Frame::auth(30U), p.now));
+  TEST_ASSERT_TRUE(p.tx.command(proto::Frame::off(proto::Court::D), p.now));
+  // A further !CFG pass takes nothing while those are in flight.
+  TEST_ASSERT_EQUAL_UINT8(0U, drainCfg(drain, p.tx, cfg, p.now));
+  for (uint16_t i = 0U; i < 400U && (drain.owed() || !p.tx.idle()); ++i) {
+    p.pass();
+    TEST_ASSERT_EQUAL_UINT8(0U, drainCfg(drain, p.tx, cfg, p.now));
+    TEST_ASSERT_TRUE(p.tx.pendingCount() <= bridgelogic::MegaTx::kPendingSlots);
+  }
+  TEST_ASSERT_TRUE(p.relay.isOn(1U));
+  TEST_ASSERT_FALSE(drain.owed());
+  TEST_ASSERT_TRUE(p.tx.idle());
+  TEST_ASSERT_EQUAL_INT8(0, p.tx.ackedLayout()); // LAYOUT, the seventh key, reached the Mega
+  bridgelogic::UnackedFrame lost;
+  TEST_ASSERT_FALSE(p.tx.takeUnacked(lost));
+}
+
+// After a `!BOOT` every slot is free: all five hardware keys go in the first
+// pass, ahead of the restore `!WANT`, which still finds a slot.
+void test_after_a_boot_the_hardware_cfgs_lead_and_the_want_finds_a_slot(void) {
+  const bridgelogic::MegaConfig cfg = bridgelogic::defaultMegaConfig();
+  bridgelogic::MegaTx tx;
+  tx.setMegaVersion("3.0.0");
+  fakes::FakeTransport link;
+  bridgelogic::CfgDrain drain;
+  drain.oweAll(cfg.count);
+  TEST_ASSERT_EQUAL_UINT8(0U, drainCfg(drain, tx, cfg, 0U));
+  const int32_t want[4] = {2700, proto::kNoOpinion, proto::kNoOpinion, proto::kNoOpinion};
+  TEST_ASSERT_TRUE(tx.command(proto::Frame::want(0U, want), 0U));
+  for (uint32_t t = 0U; t < 200U; t += 5U) {
+    tx.pump(link, t);
+    link.drainTx();
+  }
+  int wantAt = -1;
+  int lastHardware = -1;
+  for (uint8_t i = 0U; i < link.lineCount(); ++i) {
+    for (uint8_t k = 0U; k < bridgelogic::kMegaHardwareCfgKeys; ++k) {
+      if (strncmp(link.line(i), "!CFG,", 5U) == 0 && strstr(link.line(i), cfg.items[k].key) != nullptr) {
+        lastHardware = i;
+      }
+    }
+    wantAt = (wantAt < 0 && strncmp(link.line(i), "!WANT,", 6U) == 0) ? i : wantAt;
+  }
+  TEST_ASSERT_EQUAL_UINT16(bridgelogic::kMegaHardwareCfgKeys, countLines(link, "!CFG,"));
+  TEST_ASSERT_TRUE(lastHardware >= 0 && wantAt > lastHardware);
+}
+
+// --- switching a court off from the console (device-api.md §15.2) -------------
+
+bridgelogic::Snapshot snapshotOf(bool litA, uint32_t secsA, const char* refA, uint32_t atMs);
+
+// The decided `off` on the real Mega: the relay opens, the Mega reports its own
+// !EVT,OFF (which the bridge then finds already released), and a snapshot that
+// still lists the booking cannot re-light it.
+void test_a_console_off_opens_the_real_relay_and_the_snapshot_cannot_relight_it(void) {
+  Pair p;
+  TEST_ASSERT_TRUE(p.tx.command(proto::Frame::on(proto::Court::A, 2700U), p.now));
+  for (uint8_t i = 0U; i < 40U; ++i) {
+    p.pass();
+  }
+  TEST_ASSERT_TRUE(p.relay.isOn(0U));
+
+  bridgelogic::RemoteOff off;
+  const bridgelogic::Snapshot snap = snapshotOf(true, 2700U, "3fa85f64", p.now);
+  off.observe(snap, 0x01U);
+  const char body[] = "{\"courts\":[\"0|0|0|-|-\"],\"lights_off\":[\"0a1b2c3d|0|3fa85f64\"]}";
+  TEST_ASSERT_TRUE(off.read(body, strlen(body)) == bridgelogic::ReadResult::Adopted);
+  const bridgelogic::OffCommand& c = off.command(0U);
+  TEST_ASSERT_TRUE(off.decide(c, p.relay.isOn(0U)) == devlink::OffResult::Off);
+  bridgelogic::Reconciler r;
+  r.suppress(c.relay, c.ref, p.now);
+  TEST_ASSERT_TRUE(p.tx.command(proto::Frame::off(proto::Court::A), p.now));
+  off.handled(c.id, devlink::OffResult::Off);
+  for (uint8_t i = 0U; i < 40U; ++i) {
+    p.pass();
+  }
+  TEST_ASSERT_FALSE(p.relay.isOn(0U));
+  // A snapshot from before the server dropped the booking still lists it lit.
+  bridgelogic::RelayView view[4] = {};
+  bridgelogic::ReconcileSettings set;
+  int32_t want[4];
+  TEST_ASSERT_FALSE(r.plan(snap, view, set, p.now, true, want));
+  // Re-sent: acknowledged as before, never decided again.
+  devlink::OffResult again = devlink::OffResult::Dark;
+  TEST_ASSERT_TRUE(off.handledBefore(c.id, again));
+  TEST_ASSERT_TRUE(again == devlink::OffResult::Off);
+}
+
 // --- the reconcile (FWM-01, DL-03, FSF-03, BR-02, MCV1-01) --------------------
 
 bridgelogic::Snapshot snapshotOf(bool litA, uint32_t secsA, const char* refA, uint32_t atMs) {
@@ -517,6 +653,9 @@ int main(int, char**) {
   RUN_TEST(test_an_incomplete_commit_is_resent_once_under_a_new_seq);
   RUN_TEST(test_a_v3_screen_from_the_bridge_paints_on_the_real_mega);
   RUN_TEST(test_a_tagged_on_lights_the_real_mega_and_is_acknowledged);
+  RUN_TEST(test_seventeen_cfgs_leave_room_for_a_scans_on_and_all_reach_the_mega);
+  RUN_TEST(test_after_a_boot_the_hardware_cfgs_lead_and_the_want_finds_a_slot);
+  RUN_TEST(test_a_console_off_opens_the_real_relay_and_the_snapshot_cannot_relight_it);
   RUN_TEST(test_a_mega_only_reset_is_relit_from_the_aged_snapshot);
   RUN_TEST(test_the_snapshot_never_switches_anything_off);
   RUN_TEST(test_a_lit_court_with_enough_left_is_left_alone_and_a_short_one_lengthened);

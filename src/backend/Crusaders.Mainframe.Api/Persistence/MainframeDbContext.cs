@@ -65,6 +65,9 @@ public partial class MainframeDbContext : DbContext
     /// <summary>What the server BELIEVES each court's lights are doing. See <see cref="CourtLightState"/>.</summary>
     public DbSet<CourtLightState> CourtLightStates => Set<CourtLightState>();
 
+    /// <summary>Every switch an admin made from the console (device-api.md §15). See <see cref="CourtLightCommand"/>.</summary>
+    public DbSet<CourtLightCommand> CourtLightCommands => Set<CourtLightCommand>();
+
     /// <summary>The IoT error log (GOAL item 7). See <see cref="DeviceError"/>.</summary>
     public DbSet<DeviceError> DeviceErrors => Set<DeviceError>();
 
@@ -1005,6 +1008,22 @@ public partial class MainframeDbContext : DbContext
             // answer reads the handful a device drives. The primary key already serves the
             // first; this serves the second without a scan per heartbeat.
             e.HasIndex(s => new { s.TenantId, s.DeviceId });
+        });
+
+        modelBuilder.Entity<CourtLightCommand>(e =>
+        {
+            e.ToTable("court_light_commands");
+            e.HasKey(c => c.Id);
+            e.Property(c => c.Kind).HasConversion<int>();
+            e.Property(c => c.Ref).HasMaxLength(8).IsRequired();
+            e.Property(c => c.Reason).HasMaxLength(CourtLightCommand.ReasonMaxLength).IsRequired();
+            e.Property(c => c.Result).HasMaxLength(8);
+            e.HasQueryFilter(c => c.TenantId == _tenant.TenantId);
+
+            // The heartbeat reads one box's open offs every beat, the board the latest per court,
+            // and the snapshot the offs on the courts in play.
+            e.HasIndex(c => new { c.TenantId, c.DeviceId, c.IssuedAt });
+            e.HasIndex(c => new { c.TenantId, c.CourtId, c.IssuedAt });
         });
     }
 

@@ -201,30 +201,33 @@ describe("the control board", () => {
     expect(screen.queryByText(/boxes claim this court/)).not.toBeInTheDocument();
   });
 
-  it("offers no way to switch a light, and says why in words", async () => {
+  it("offers no switch on an API with no remote block, and says what the switches do and how long they take", async () => {
     stubFetch(routes(boardFixture()));
     renderPage(<ControlBoardPage />);
     await screen.findByText("SHOULD BE LIT");
 
-    // Absent, never disabled. A greyed-out control is a promise the product cannot keep, and
-    // this audience will press it and then walk to a dark court.
+    // `remote` absent (an API before §15): no control, not a disabled one — never a guess that a
+    // switch exists. A greyed-out control is a promise the product cannot keep.
     const controls = screen.getAllByRole("button").map((b) => b.textContent ?? "");
-    expect(controls.some((t) => /light/i.test(t)), "a lights control on a pull-only box").toBe(false);
-    // v3: the club's record re-lights a paid court after a power cut, and never switches one off.
-    expect(screen.getByText(/Lights cannot be switched off from here/)).toHaveTextContent(/never switches a court off/);
+    expect(controls.some((t) => /switch (on|off)/i.test(t)), "a switch the API never offered").toBe(false);
+    // The footnote is accurate now: the switches exist, and the box takes ~15 s to act on one.
+    const note = document.querySelector("[data-remote-note]")!;
+    expect(note).toHaveTextContent(/within about 15 seconds/);
+    expect(note).toHaveTextContent(/refunds no minutes by itself/);
+    expect(screen.queryByText(/cannot be switched off from here/)).not.toBeInTheDocument();
   });
 
   it("covers the app's own chrome in wall view and drops the explanations (BA-11)", async () => {
     stubFetch(routes(boardFixture()));
     renderPage(<ControlBoardPage />);
     await screen.findByText("SHOULD BE LIT");
-    expect(screen.getByText(/Lights cannot be switched off from here/)).toBeInTheDocument();
+    expect(document.querySelector("[data-remote-note]")).not.toBeNull();
     fireEvent.click(screen.getByRole("switch", { name: "Wall view" }));
     const frame = document.querySelector("[data-wall-view]");
     expect(frame).not.toBeNull();
     expect(frame!.className).toMatch(/\bfixed\b/);
     expect(frame!.className).toMatch(/\binset-0\b/);
-    expect(screen.queryByText(/Lights cannot be switched off from here/)).not.toBeInTheDocument();
+    expect(document.querySelector("[data-remote-note]")).toBeNull();
   });
 
   it("counts the lights' own time and says the booking's end apart from it (FA-8)", async () => {
@@ -282,6 +285,23 @@ describe("the control board", () => {
 
     await screen.findAllByText(/Can't reach the club\. What you can see below was read at \d\d:\d\d/);
     expect(screen.getByText("SHOULD BE LIT"), "a wall blanked by one failed poll").toBeInTheDocument();
+  });
+
+  /** 2026-12-09: a court lit inside the warm-up window read FREE — "Nothing is booked … right now". */
+  it("says a court lit early is a warm-up for the next booking, naming whose and when", async () => {
+    const base = boardCourtFixture();
+    stubFetch(routes(boardFixture({
+      courts: [boardCourtFixture({
+        current: null,
+        lights: { ...base.lights!, from_booking_id: "b2" },
+        next: { ...base.next!, booked_by: { user_id: "u9", name: "Carl von der Decken" } },
+      })],
+    })));
+    renderPage(<ControlBoardPage />);
+    expect(await screen.findByText("WARM-UP")).toBeInTheDocument();
+    expect(screen.getByText("Warm-up — Carl von der Decken's 18:45 booking.")).toBeInTheDocument();
+    expect(screen.queryByText("FREE")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Nothing is booked on this court right now/)).not.toBeInTheDocument();
   });
 
   it("says a club with no courts has none, rather than looking broken", async () => {

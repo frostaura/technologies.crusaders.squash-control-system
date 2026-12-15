@@ -60,7 +60,7 @@ and pinned row by row (and against the 40-pin header's own BCM table) by `test_p
   (`warm`); a new one, a reboot or power cut (`cold`). The epoch is
   `CLOCK_BOOTTIME`. The last run's end is reported as `diag.reset`: `power_on`,
   `software`, `external` (a stop) or `exception` (a crash).
-- **Version 4.0.0**, reported for both halves (`running_version` and
+- **Version 4.1.0** (4.0.0 was the first Pi image), reported for both halves (`running_version` and
   `mega_version`) because both are this binary.
 
 **Develop and test it** (no Pi needed):
@@ -95,6 +95,17 @@ settings, found every acknowledged-command slot taken, and was refused — so a
 court the snapshot owed stayed dark for a minute or more instead of "within
 seconds of `!BOOT`" (device-api.md §4). It is now owed and sent the moment a
 slot frees. The ESP8266 gets the fix with its next cable flash.
+
+**Bridge 3.2.0 / Pi 4.1.0 (ESP8266 and Pi alike).** The box names `rc:1` and obeys
+the heartbeat's `lights_off` (device-api.md §15.2): each command once — `!OFF` when
+the relay is lit for the command's ref (or the command names `-`), that ref
+suppressed so the reconcile cannot re-light it, a release with cause `admin` — and
+every handled command acknowledged in the next request's `lights_off_done` as
+`off`, `dark` or `stale` (`bridgelogic/RemoteOff.h`). And the Mega's seventeen
+`!CFG` settings are owed and drained as acknowledged-command slots free, never into
+the three kept for a member's `!ON` / `!AUTH` / `!OFF` (`bridgelogic/CfgDrain.h`):
+sent at once against eight slots they were nine false `relay_cmd_dropped` faults a
+beat on the Pi and could refuse a scan's `!ON`.
 
 ---
 

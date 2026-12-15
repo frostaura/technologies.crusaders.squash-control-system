@@ -228,6 +228,17 @@ public static class AdminChangeActions
     public const string DeviceNetworkUpdated = "device.network_updated";
     /// <summary>§8: the club's network pushed to a board whose own configuration came from its setup portal.</summary>
     public const string DeviceNetworkPushed = "device.network_pushed";
+
+    /// <summary>
+    /// An admin switched a court's lights on or off from the Control board (device-api.md §15).
+    /// Reason-required: the founder's rule is that every switch says who, when and why — an on is a
+    /// free club session, an off ends a member's game with no refund, and both happen with nobody
+    /// at the court to ask.
+    /// </summary>
+    public const string CourtLightsSwitchedOn = "court.lights_switched_on";
+
+    /// <inheritdoc cref="CourtLightsSwitchedOn"/>
+    public const string CourtLightsSwitchedOff = "court.lights_switched_off";
     public const string DoorsShutAll = "doors.shut_all";
     public const string DoorsReopenedAll = "doors.reopened_all";
     public const string MonitoringErrorResolved = "monitoring.error_resolved";
@@ -259,7 +270,7 @@ public static class AdminChangeActions
         SettingsUpdated, PaymentsConfigured, CourtCreated, CourtUpdated, CourtDeactivated, ChangesExported, WebhookCreated, WebhookDeleted,
         DemoEntered, DemoLeft, DemoReset, DemoMemberViewEntered, DemoMemberViewLeft,
         DeviceUpdated, DeviceDeleted, DeviceApiKeyRegenerated, DeviceApiKeyRotated, DeviceApiKeyRetired, DeviceApiKeyRestored,
-        DeviceNetworkUpdated, DeviceNetworkPushed,
+        DeviceNetworkUpdated, DeviceNetworkPushed, CourtLightsSwitchedOn, CourtLightsSwitchedOff,
         DoorsShutAll, DoorsReopenedAll, MonitoringErrorResolved,
         PlayResultVoided, PlayResultUpheld,
     ];
@@ -275,7 +286,7 @@ public static class AdminChangeActions
         MinutesAdjusted, PackageSold, PaymentReversed, GroupArchived, MemberSuspended, MemberRejected, MemberDeleted, CourtDeactivated,
         DeviceDeleted, MemberAdminRevoked, MemberAdminGranted, MemberCodeReset,
         BookingPlayerRemoved, BookingPlayerAcceptedOnBehalf, BookingShareSettledOutside, BookingShareCollected,
-        PlayResultVoided, PlayResultUpheld,
+        PlayResultVoided, PlayResultUpheld, CourtLightsSwitchedOn, CourtLightsSwitchedOff,
     ];
 
     /// <summary>The area an action belongs to, or null when the action is not one of ours.</summary>
@@ -309,6 +320,7 @@ public static class AdminChangeActions
             DeviceUpdated or DeviceDeleted or DeviceApiKeyRegenerated or DoorsShutAll
                 or DeviceApiKeyRotated or DeviceApiKeyRetired or DeviceApiKeyRestored
                 or DeviceNetworkUpdated or DeviceNetworkPushed
+                or CourtLightsSwitchedOn or CourtLightsSwitchedOff
                 or DoorsReopenedAll or MonitoringErrorResolved => AdminChangeAreas.Device,
             PlayResultVoided or PlayResultUpheld => AdminChangeAreas.Play,
             _ => null,
@@ -398,6 +410,8 @@ public static class AdminChangeActions
             DeviceApiKeyRestored => "Restored a known device key",
             DeviceNetworkUpdated => "Changed the club's device network",
             DeviceNetworkPushed => $"Sent the club's network to a board{of}",
+            CourtLightsSwitchedOn => $"Switched a court's lights on from the console{of}",
+            CourtLightsSwitchedOff => $"Switched a court's lights off from the console{of}",
             DoorsShutAll => "Shut every door at once",
             DoorsReopenedAll => "Reopened the doors",
             MonitoringErrorResolved => $"Marked a device fault as resolved{of}",

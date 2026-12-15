@@ -49,10 +49,11 @@ import type {
  * box that drives this court has not called in, because a booking alone cannot tell you
  * whether anybody is playing.
  */
-export type CourtExpectation = "lit" | "due" | "no_show" | "free" | "held" | "unknown";
+export type CourtExpectation = "lit" | "warm_up" | "due" | "no_show" | "free" | "held" | "unknown";
 
 export const EXPECTATION_WORD: Record<CourtExpectation, string> = {
   lit: "SHOULD BE LIT",
+  warm_up: "WARM-UP",
   due: "DUE",
   no_show: "NO-SHOW",
   free: "FREE",
@@ -70,6 +71,8 @@ export function expectationMeaning(state: CourtExpectation, graceMinutes: number
   switch (state) {
     case "lit":
       return "Somebody identified at the box, so the box will have switched the lights on.";
+    case "warm_up":
+      return "Lit early for the next booking's warm-up.";
     case "due":
       return graceMinutes === null
         ? "Booked, and nobody has identified at the box yet."
@@ -105,13 +108,42 @@ export function courtExpectation(court: ControlBoardCourt): CourtExpectation {
   const link = court.device?.link;
   if (link === "offline" || link === "unlinked" || link === "out_of_service") return "unknown";
   const current = court.current;
-  if (!current) return "free";
+  if (!current) return warmUpFor(court) ? "warm_up" : "free";
   if (current.kind === "block" || current.kind === "schedule") return "held";
   if (current.checked_in_at) return "lit";
   // No check-in. Whether that is still DUE or already a no-show is the server's call, carried
   // on the booking's own status — this screen does not re-derive a grace window, because the
   // one that matters is the one the no-show sweep actually used.
   return current.status === "no_show" ? "no_show" : "due";
+}
+
+/**
+ * The booking a court is lit EARLY for, or null.
+ *
+ * <p>
+ * A member may scan up to ten minutes before their booking starts, and the box lights the court
+ * for it. Until `StartsAt` the booking is `next`, not `current`, so the tile used to read FREE —
+ * "Nothing is booked on this court right now" — over a lit court with players warming up on it
+ * (2026-12-09, the first Pi session). It is a warm-up only when the lights' OWN grant names that
+ * booking (`lights.from_booking_id` = `next.booking_id`): a lit court with a booking coming up is
+ * otherwise just a lit court, and inferring the link from the clock would hide the real
+ * "lights on, nothing booked" case behind the next name on the sheet.
+ * </p>
+ */
+export function warmUpFor(court: ControlBoardCourt): ControlBoardBooking | null {
+  const { lights, next } = court;
+  if (court.current || !lights || !next?.booking_id || !lights.from_booking_id) return null;
+  if (!lightsOn(lights)) return null;
+  return lights.from_booking_id === next.booking_id ? next : null;
+}
+
+/** "Warm-up — Carl von der Decken's 19:15 booking." Said in place of the meaning line on a warm-up. */
+export function warmUpLine(court: ControlBoardCourt, timezone: string | undefined): string | null {
+  const booking = warmUpFor(court);
+  if (!booking) return null;
+  const at = booking.starts_at ? ` ${clubClock(booking.starts_at, timezone)}` : "";
+  const who = booking.booked_by?.name ?? booking.label ?? null;
+  return who ? `Warm-up — ${who}'s${at} booking.` : `Warm-up — the${at} booking.`;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -179,9 +211,12 @@ export function lightsMismatch(court: ControlBoardCourt, now: number, graceMinut
   return null;
 }
 
-/** Lit by the box's word, nothing current, and lit since before the grace window began. */
+/**
+ * Lit by the box's word, nothing current, and lit since before the grace window began. A warm-up is
+ * lit for the next booking, never "nothing booked".
+ */
 function litNothingBooked(court: ControlBoardCourt, lights: ControlBoardLights, confirmed: number, graceStart: number): LightsMismatch | null {
-  if (court.current) return null;
+  if (court.current || warmUpFor(court)) return null;
   const since = lights.since ? Date.parse(lights.since) : confirmed;
   return Number.isFinite(since) && since < graceStart ? "lit_nothing_booked" : null;
 }
@@ -413,16 +448,19 @@ export const BOARD_STANDING_NOTICE
   + "Each court shows its own box's link, and says when the box last confirmed anything.";
 
 /**
- * Why there is no on/off control here, said once and in words.
+ * What the court's own switches do, said once under the board (`device-api.md` §15).
  *
- * A greyed-out "Turn on lights" is a promise the product cannot keep, and this audience will
- * press it and then stand at a dark court. An absent control plus this sentence is honest; a
- * disabled one is not.
+ * <p>
+ * The box is pull-only: a switch pressed here waits for the box's next call-in, so the sentence
+ * says the delay out loud rather than letting a press look instant. A court whose box cannot take
+ * a switch shows why on its tile instead of a dead button.
+ * </p>
  */
-export const BOARD_NO_REMOTE_CONTROL
-  = "Lights cannot be switched off from here. A member identifying at the box turns a court on, and a box that lost"
-  + " power or restarted puts paid courts back on by itself from the club's record — which never switches a court off."
-  + " A court lit when nobody is playing is switched off with its OFF button at the box, or at the wall.";
+export const BOARD_REMOTE_CONTROL
+  = "Switch a court on or off from its tile. The box picks the command up when it next calls in, within about 15"
+  + " seconds, and the tile says when the box confirms it. Switching on is free — nobody is charged; switching off ends"
+  + " the game in play and refunds no minutes by itself. A member identifying at the box still turns a court on, and the"
+  + " OFF button at the box or the wall still works.";
 
 /** How this page is getting its updates right now. Four states, and none of them inferred. */
 export type FreshnessMode = "connecting" | "live" | "polling" | "lost";
@@ -442,7 +480,7 @@ export function freshnessLine(mode: FreshnessMode, pollSeconds: number, readAt: 
       return "Connecting to the club…";
     case "live":
       return readAt
-        ? `Live · the club pushes changes as they happen. Last change ${readAt}.`
+        ? `Live · the club pushes changes as they happen. Up to date at ${readAt}.`
         : "Live · the club pushes changes as they happen.";
     case "polling":
       return readAt

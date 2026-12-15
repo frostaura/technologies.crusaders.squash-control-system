@@ -65,24 +65,71 @@ public sealed class AdminBlockService
         {
             TenantId = _tenant.TenantId,
             CourtId = courtId,
-            UserId = null,
-            BookedByUserId = null,
-            PaidByUserId = null,
             ActorUserId = actorId,
             StartsAt = startsAt,
             EndsAt = endsAt,
             SliceMinutes = settings.SliceMinutes,
             SliceCount = sliceCount,
-            AmountChargedMinutes = 0,
-            Status = BookingStatus.AdminBlock,
             BlockLabel = Normalise(label),
         };
+        return await InsertAsync(block, court, new AdminChange(
+            Action: AdminChangeActions.BookingBlocked,
+            ActorUserId: actorId,
+            SubjectKind: AdminChangeSubjects.Court,
+            SubjectId: court.Id,
+            SubjectLabel: court.Name,
+            After: BlockFacts(block)), ct);
+    }
+
+    /// <summary>
+    /// A club session (device-api.md §15.1): a block from <paramref name="now"/> for
+    /// <paramref name="minutes"/>, charged to nobody, CHECKED IN at creation — the one kind of block
+    /// the snapshot lights, because a check-in is what puts a booking in play (§3). Labelled with the
+    /// admin's reason, so the grid says what the court is lit for.
+    ///
+    /// <para>
+    /// <b>A block, not a booking, for the reasons this class exists:</b> no member, no money, no
+    /// refund, no penalty window — and the same table, so the slot exclusion reserves the court.
+    /// The caller has already refused a court in use or a window that would overlap; a booking that
+    /// commits between that check and this insert is the database's to refuse (SlotTaken).
+    /// </para>
+    /// </summary>
+    public async Task<BookingResult> CreateClubSessionAsync(ClubSession session, AdminChange change, CancellationToken ct)
+    {
+        var row = new Booking
+        {
+            Id = session.BookingId,
+            TenantId = _tenant.TenantId,
+            CourtId = session.Court.Id,
+            ActorUserId = change.ActorUserId,
+            StartsAt = session.Now,
+            EndsAt = session.Now.AddMinutes(session.Minutes),
+            SliceMinutes = session.Minutes,
+            SliceCount = 1,
+            BlockLabel = Normalise(session.Reason),
+            CheckedInAt = session.Now,
+            LightsOnCuedAt = session.Now,
+        };
+        return await InsertAsync(row, session.Court, change, ct);
+    }
+
+    /// <summary>
+    /// Saves one block with its audit row and its change-record row, in one save. Everything a block
+    /// is — no member, no money, status AdminBlock — is set here, so neither caller can forget it.
+    /// </summary>
+    private async Task<BookingResult> InsertAsync(Booking block, Court court, AdminChange change, CancellationToken ct)
+    {
+        block.UserId = null;
+        block.BookedByUserId = null;
+        block.PaidByUserId = null;
+        block.AmountChargedMinutes = 0;
+        block.Status = BookingStatus.AdminBlock;
         _db.Bookings.Add(block);
 
         _db.AuditLogs.Add(new AuditLog
         {
             TenantId = _tenant.TenantId,
-            ActorUserId = actorId,
+            ActorUserId = block.ActorUserId,
             SubjectUserId = null,
             Action = "booking.blocked",
             DetailsJson = System.Text.Json.JsonSerializer.Serialize(new
@@ -97,13 +144,7 @@ public sealed class AdminBlockService
 
         // On the club's change record, in the block's own save (review round 4 wave B): a lost
         // race detaches it with the block, so a refused block records nothing.
-        await _changes.StageAsync(new AdminChange(
-            Action: AdminChangeActions.BookingBlocked,
-            ActorUserId: actorId,
-            SubjectKind: AdminChangeSubjects.Court,
-            SubjectId: court.Id,
-            SubjectLabel: court.Name,
-            After: BlockFacts(block)), ct);
+        await _changes.StageAsync(change, ct);
 
         try
         {
@@ -117,7 +158,7 @@ public sealed class AdminBlockService
         {
             // Lost the race to a booking that committed after our check. The database is
             // the only place a court-time collision is decidable; this is its answer.
-            _logger.LogInformation("Admin block lost the slot race on court {CourtId} at {StartsAt}", courtId, startsAt);
+            _logger.LogInformation("Admin block lost the slot race on court {CourtId} at {StartsAt}", court.Id, block.StartsAt);
             DetachAdded();
             return new BookingResult.SlotTaken();
         }
@@ -222,3 +263,9 @@ public sealed class AdminBlockService
     private static bool IsOverlapViolation(DbUpdateException ex) =>
         ex.InnerException is Npgsql.PostgresException pg && pg.SqlState == "23P01";
 }
+
+/// <summary>
+/// A club session to create (<see cref="AdminBlockService.CreateClubSessionAsync"/>). The booking id is
+/// chosen by the caller, so the console's switch record can name the session in the same save.
+/// </summary>
+public sealed record ClubSession(Court Court, DateTimeOffset Now, int Minutes, string Reason, Guid BookingId);

@@ -85,7 +85,21 @@ public sealed record SnapshotCourt(int Relay, int CourtNumber, Guid? CourtId, Re
 /// PAIRED with this session (its <c>booking_id</c> is a booking of the run) takes it out — never
 /// <c>mega_reset</c>, <c>autooff</c>, <c>cap</c> or <c>reconcile</c>. Paired by booking, which is
 /// by court: another box's OFF on the same court counts, a release on another court never does
-/// (BR-13).
+/// (BR-13). A release with cause <c>admin</c> — the box carrying out a console off — counts exactly
+/// as a member's does.
+/// </para>
+///
+/// <para>
+/// <b>A console off ends the run the moment it is issued (§15.2)</b>, not when the box's release
+/// arrives: a run whose booking in play was checked in before an off on its court is out of the
+/// snapshot, so the box cannot re-light it between the admin's press and its own answer. Every
+/// later link of the chain was checked in before the off too, so the whole run goes.
+/// </para>
+///
+/// <para>
+/// <b>A club session (§15.1) is the one block in the snapshot.</b> Blocks are left out because a
+/// league night or a maintenance hold lights nothing; the console's free session is a block
+/// CHECKED IN at creation, and a check-in is the snapshot's whole test of "lit".
 /// </para>
 ///
 /// <para>
@@ -107,6 +121,9 @@ public static class RelayRestorePlan
 
     /// <summary>The causes a release can carry that mean the member switched the court off.</summary>
     public const string MemberCause = "member";
+
+    /// <summary>The release cause of a box carrying out a console off (§15.2): out of the snapshot like a member's, never settled against the member.</summary>
+    public const string AdminCause = "admin";
 
     /// <summary>A release receipt's outcome when it could not be matched to the session it ended.</summary>
     public const string UnpairedOutcome = "unpaired";
@@ -157,6 +174,7 @@ public static class RelayRestorePlan
         }
 
         var released = await MemberReleasedAsync(db, runs.Values, ct);
+        released.UnionWith(await AdminEndedAsync(db, runs.Values, ct));
         var walkUps = await WalkUpsAsync(db, runs.Values.Select(r => r.InPlay.Id).ToList(), ct);
 
         var elements = new List<SnapshotCourt>(numbers.Count);
@@ -186,7 +204,6 @@ public static class RelayRestorePlan
                         && b.CheckedInAt != null
                         && b.CancelledAt == null
                         && b.Status != BookingStatus.Cancelled
-                        && b.Status != BookingStatus.AdminBlock
                         && b.EndsAt > lookBack
                         && b.StartsAt < lookAhead)
             .ToListAsync(ct);
@@ -216,7 +233,7 @@ public static class RelayRestorePlan
         var after = await db.Bookings.AsNoTracking()
             .Where(b => b.CourtId == inPlay.CourtId && b.Id != inPlay.Id
                         && b.CheckedInAt != null && b.CancelledAt == null
-                        && b.Status != BookingStatus.Cancelled && b.Status != BookingStatus.AdminBlock
+                        && b.Status != BookingStatus.Cancelled
                         && b.StartsAt >= inPlay.EndsAt && b.StartsAt < horizon)
             .Select(b => new { b.StartsAt, b.EndsAt })
             .ToListAsync(ct);
@@ -296,7 +313,7 @@ public static class RelayRestorePlan
             .Where(r => r.Kind == Endpoints.DeviceEventEndpoints.ReleaseKind
                         && r.BookingId != null
                         && ids.Contains(r.BookingId.Value)
-                        && (r.Cause == null || r.Cause == MemberCause)
+                        && (r.Cause == null || r.Cause == MemberCause || r.Cause == AdminCause)
                         // Only a release that PAIRED with the session (§3): an unpaired one names a
                         // booking only as a guess, and an implausible one (MCV1-01) is a box's
                         // arithmetic error, not a member leaving.
@@ -313,6 +330,25 @@ public static class RelayRestorePlan
             if (releases.Any(r => members.Contains(r.BookingId) && r.OccurredAt > checkedIn)) released.Add(run.InPlay.Id);
         }
         return released;
+    }
+
+    /// <summary>
+    /// The bookings in play that a console off ended (§15.2): an off on the same court issued after
+    /// the booking in play was checked in.
+    /// </summary>
+    private static async Task<HashSet<Guid>> AdminEndedAsync(MainframeDbContext db, IEnumerable<Run> runs, CancellationToken ct)
+    {
+        var all = runs.ToList();
+        if (all.Count == 0) return [];
+
+        var courtIds = all.Select(r => r.InPlay.CourtId).Distinct().ToList();
+        var earliest = all.Min(r => r.InPlay.CheckedInAt!.Value);
+        var offs = await db.CourtLightCommands.AsNoTracking()
+            .Where(c => c.Kind == CourtLightCommandKind.Off && courtIds.Contains(c.CourtId) && c.IssuedAt > earliest)
+            .Select(c => new { c.CourtId, c.IssuedAt })
+            .ToListAsync(ct);
+
+        return [.. all.Where(r => offs.Any(o => o.CourtId == r.InPlay.CourtId && o.IssuedAt > r.InPlay.CheckedInAt!.Value)).Select(r => r.InPlay.Id)];
     }
 
     /// <summary>The bookings among <paramref name="bookingIds"/> that were bought at the court as light time (a walk-up's charge).</summary>

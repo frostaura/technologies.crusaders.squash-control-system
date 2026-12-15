@@ -58,7 +58,7 @@ public static class DeviceEndpoints
         ILoggerFactory logs,
         CancellationToken ct)
     {
-        var (db, tenant, settings, registry, codes, _, _, _, faults, _, _, _, clock, _, _) = services;
+        var (db, tenant, settings, registry, codes, _, _, _, faults, _, _, _, clock, _, _, _, _) = services;
 
         // Validated BEFORE the MAC is resolved, so a firmware that believes in a device kind
         // this server does not have is told so whether or not its row already exists. The
@@ -325,7 +325,11 @@ public static class DeviceEndpoints
             relays = await RestoreAsync(services, device, req, s, now, ct);
         }
 
-        var lifeline = await LifelineAsync(services, device, beat, ct);
+        // §15: the box's answers to the console's switches, and the offs it is still owed — lifeline
+        // class, so they ride with key_next and net and are never shed for member-code keys.
+        var (lightsOff, switched) = await CourtRemote.NoteBeatAsync(db, device,
+            new CourtRemote.BeatReport(req.LightsOffDone, req.RelayState is { } state ? ClosedRelays(state) : null), now, ct);
+        var lifeline = await LifelineAsync(services, device, beat, ct) with { LightsOff = lightsOff };
         var cadence = HeartbeatCadence.Effective(s.HeartbeatSeconds);
         var body = DeviceHeartbeatBudget.Fit(
             codes => CourtBoxView(device, services.Tenant.TenantSlug, s, new CourtBoxLists(roster, relays, codes) { Courts = courts, Lifeline = lifeline }, now),
@@ -340,6 +344,7 @@ public static class DeviceEndpoints
         // restored court that appears on the board and then vanishes because the save failed
         // sends somebody to a dark court believing the software said otherwise.
         await PublishRestoredAsync(services, relays ?? req.Relight?.OfType<string>().ToList(), ct);
+        await CourtRemote.PublishAsync(services.Board, services.Bus, device.TenantId, switched, ct);
         return body;
     }
 
@@ -1058,7 +1063,11 @@ public sealed record HeartbeatServices(
     /// <summary>Key rotation (device-api.md §6): which key a board is on, <c>key_next</c>, the automatic retirement.</summary>
     DeviceKeyRing Keys,
     /// <summary>The club's device network (§8).</summary>
-    DeviceNetworkService Network);
+    DeviceNetworkService Network,
+    /// <summary>§15: the Control board's <c>remote</c> block, re-read for a court whose switch the box just answered.</summary>
+    ControlBoardReader Board,
+    /// <summary>§15: where that block is pushed, as every court delta is.</summary>
+    Crusaders.Mainframe.Api.Services.Realtime.IRealtimeBus Bus);
 
 /// <summary>
 /// What a court box reports about itself. Only <c>mac</c> is required — it is the board's
@@ -1205,6 +1214,8 @@ public sealed record HeartbeatRequest(
     [property: JsonPropertyName("lcd_layout")] string? LcdLayout = null,
     [property: JsonPropertyName("restore")] string? Restore = null,
     [property: JsonPropertyName("relight")] string?[]? Relight = null,
+    /// <summary>§15.2: <c>"&lt;cmd&gt;|&lt;result&gt;"</c> for every console off the box handled since its last accepted beat. Unreadable elements are skipped one by one.</summary>
+    [property: JsonPropertyName("lights_off_done")] string?[]? LightsOffDone = null,
     /// <summary>
     /// §13 telemetry. Bound as bare elements, never as typed records: a board ahead of this
     /// server may put any key of any kind inside them, and none of that may cost the board its

@@ -60,6 +60,7 @@ inline constexpr uint8_t kCapHb3 = 0x02U;   ///< hb:3
 inline constexpr uint8_t kCapKey = 0x04U;   ///< key:1
 inline constexpr uint8_t kCapNet = 0x08U;   ///< net:1
 inline constexpr uint8_t kCapLcd2 = 0x10U;  ///< lcd:2
+inline constexpr uint8_t kCapRc = 0x20U;    ///< rc:1 — the console may switch a court off (§15.2)
 
 /// `relight`: a relay re-lit from the snapshot, and the booking ref behind it.
 struct RelightEntry {
@@ -68,6 +69,25 @@ struct RelightEntry {
 };
 
 inline constexpr uint8_t kMaxRelightElements = 4U;
+
+/// What the box did with one `lights_off` command (device-api.md §15.2): `off`
+/// switched off, `dark` already dark, `stale` lit for a different booking.
+enum class OffResult : uint8_t { Off = 0U, Dark, Stale };
+
+/// The wire word for a result.
+const char* offResultName(OffResult result);
+
+/// `lights_off_done`: one handled command, `"<cmd>|<result>"`. `cmd` is the
+/// server's eight lowercase hex digits, read as a number and rendered back the
+/// same way (leading zeros kept).
+struct LightsOffDone {
+  uint32_t cmd = 0U;
+  OffResult result = OffResult::Dark;
+};
+
+/// A response carries at most four commands and every accepted beat clears the
+/// acknowledgements, so one request never owes more than four.
+inline constexpr uint8_t kMaxLightsOffElements = 4U;
 
 /// `mega`: what the Mega said about itself this Mega boot (§13).
 struct MegaReport {
@@ -105,6 +125,8 @@ struct HeartbeatV3 {
   const char* restore = nullptr;
   const RelightEntry* relight = nullptr;
   uint8_t relightCount = 0U;
+  const LightsOffDone* lightsOffDone = nullptr;
+  uint8_t lightsOffDoneCount = 0U;
   const MegaReport* mega = nullptr;
   const DiagReport* diag = nullptr;
   const char* const* drift = nullptr;

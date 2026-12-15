@@ -126,6 +126,9 @@ const FIELD_LABEL: Record<string, string> = {
   price_zar: "Price",
   group: "Group",
   sort_order: "Place on the shelf",
+  // Device-api §15: a court switched on or off from the Control board.
+  court_number: "Court",
+  device_code: "Box",
 };
 
 /** Membership and result states as the Members page says them. */
@@ -201,8 +204,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Fields that are the subject's own state; anything else on one side only is a fact. */
 const STATE_FIELDS = new Set(["status", "balance_minutes", "balance_credits", "is_admin", "must_change_password"]);
 
+/** Device-api §15: a console switch's command id — the box's acknowledgement key, not a volunteer's word. */
+const LIGHT_SWITCH_COMMAND = /^[0-9a-f]{8}$/;
+
 function isIdField(field: string, change: RawChange): boolean {
   if (field === "id" || field.endsWith("_id") || field.endsWith("_ids")) return true;
+  if (field === "command" && LIGHT_SWITCH_COMMAND.test((change.after ?? change.before ?? "").trim())) return true;
   const values = [change.before, change.after].filter((v): v is string => typeof v === "string");
   return values.length > 0 && values.every((v) => UUID.test(v.trim()));
 }

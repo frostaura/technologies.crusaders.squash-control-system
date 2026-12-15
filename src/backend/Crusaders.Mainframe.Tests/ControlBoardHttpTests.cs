@@ -1043,10 +1043,11 @@ public sealed class ControlBoardHttpTests : IClassFixture<PostgresFixture>
 
         Assert.Equal(small, large);
 
-        // Six reads for the board — courts, light states, today's bookings, the people on
-        // them, the boards, the open-fault counts — plus the settings document, which is its
-        // own uncached SELECT on every request in this codebase.
-        Assert.Equal(7, large);
+        // Seven reads for the board — courts, light states, today's bookings, the last console
+        // switch per court (device-api.md §15), the people on them, the boards, the open-fault
+        // counts — plus the settings document, which is its own uncached SELECT on every request
+        // in this codebase.
+        Assert.Equal(8, large);
     }
 
     /// <summary>

@@ -78,6 +78,9 @@ struct CfgItem {
 };
 
 inline constexpr uint8_t kMegaCfgKeys = 17U; // 11 display, KEYS, 5 hardware
+/// The hardware keys lead the set (RPOL, LCDA, SBAUD, SSUF, SGAP): after a
+/// `!BOOT` they must be in force before any relay frame.
+inline constexpr uint8_t kMegaHardwareCfgKeys = 5U;
 
 /// The whole `!CFG` set, hardware keys FIRST (they must be in force before any
 /// relay frame after a `!BOOT`), then the display keys.
@@ -147,6 +150,11 @@ public:
   /// The member switched `relay` off (OFF button, `!EVT,OFF`): never re-lit for
   /// the snapshot's ref there until the snapshot stops listing it, or 15 min.
   void memberReleased(uint8_t relay, const Snapshot& snap, uint32_t nowMs);
+
+  /// The same suppression for a ref the caller names (`ref` "" or 8 hex): an
+  /// admin's switch-off from the console (§15.2), whose booking the server
+  /// may already have dropped from the snapshot this answer carried.
+  void suppress(uint8_t relay, const char* ref, uint32_t nowMs);
 
   /// The `!WANT` opinions now (kNoOpinion = -1, else seconds); false when no
   /// relay needs one. `force` ignores the 60 s per-relay pace (a Mega boot).

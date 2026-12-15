@@ -300,3 +300,20 @@ describe("a minutes package's record (P13)", () => {
     expect(facts).toEqual([{ field: "group", label: "Group", value: "League" }]);
   });
 });
+
+describe("a court switched from the Control board (device-api §15)", () => {
+  it("names the court, the length and the box, and hides the booking and the command id", () => {
+    const { changed, facts } = presentChanges({
+      area: "device", action: "court.lights_switched_on",
+      changes: [
+        { field: "command", label: "Command", before: null, after: "5d1c0a7e" },
+        { field: "minutes", label: "Minutes", before: null, after: "45" },
+        { field: "booking_id", label: "Booking id", before: null, after: "a5604dd3-1204-4b67-bc6b-cfca1804fa4f" },
+        { field: "device_code", label: "Device code", before: null, after: "box-0a1b2c" },
+        { field: "court_number", label: "Court number", before: null, after: "2" },
+      ],
+    });
+    expect(changed).toEqual([]);
+    expect(facts.map((f) => `${f.label}: ${f.value}`)).toEqual(["Length: 45 minutes", "Box: box-0a1b2c", "Court: 2"]);
+  });
+});

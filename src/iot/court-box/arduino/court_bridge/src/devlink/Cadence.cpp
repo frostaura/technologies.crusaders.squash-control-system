@@ -194,13 +194,13 @@ void renderDiag(Out& o, const DiagReport& d) {
 }
 
 void renderCaps(Out& o, uint8_t caps) {
-  static const char* const kNames[5] = {"codes:m1", "hb:3", "key:1", "net:1", "lcd:2"};
+  static const char* const kNames[6] = {"codes:m1", "hb:3", "key:1", "net:1", "lcd:2", "rc:1"};
   if (caps == 0U) {
     return;
   }
   o.put(",\"caps\":[");
   bool first = true;
-  for (uint8_t i = 0U; i < 5U; ++i) {
+  for (uint8_t i = 0U; i < 6U; ++i) {
     if ((caps & (1U << i)) == 0U) {
       continue;
     }
@@ -224,6 +224,27 @@ void renderRelight(Out& o, const HeartbeatV3& v) {
     o.u32(v.relight[i].relay);
     o.putc('|');
     o.put(v.relight[i].ref);
+    o.putc('"');
+  }
+  o.putc(']');
+}
+
+/// `lights_off_done`: every console switch-off handled since the last accepted
+/// beat, as `cmd|result` strings (device-api.md §15.2), right after `relight`.
+void renderLightsOffDone(Out& o, const HeartbeatV3& v) {
+  if (v.lightsOffDone == nullptr || v.lightsOffDoneCount == 0U) {
+    return;
+  }
+  o.put(",\"lights_off_done\":[");
+  const uint8_t n =
+      v.lightsOffDoneCount > kMaxLightsOffElements ? kMaxLightsOffElements : v.lightsOffDoneCount;
+  for (uint8_t i = 0U; i < n; ++i) {
+    char cmd[9];
+    snprintf(cmd, sizeof(cmd), "%08lx", static_cast<unsigned long>(v.lightsOffDone[i].cmd));
+    o.put(i == 0U ? "\"" : ",\"");
+    o.put(cmd);
+    o.putc('|');
+    o.put(offResultName(v.lightsOffDone[i].result));
     o.putc('"');
   }
   o.putc(']');
@@ -260,6 +281,7 @@ void renderV3(Out& o, const HeartbeatV3& v) {
     o.str("restore", v.restore);
   }
   renderRelight(o, v);
+  renderLightsOffDone(o, v);
   if (v.mega != nullptr) {
     renderMega(o, *v.mega);
   }
@@ -271,6 +293,20 @@ void renderV3(Out& o, const HeartbeatV3& v) {
 }
 
 } // namespace
+
+const char* offResultName(OffResult result) {
+  switch (result) {
+  case OffResult::Off:
+    return "off";
+  case OffResult::Dark:
+    return "dark";
+  case OffResult::Stale:
+    return "stale";
+  }
+  // Not reachable through the enum. Outside the switch so -Wswitch-enum still
+  // names an unhandled result; "dark" is the answer that claims no switching.
+  return "dark";
+}
 
 size_t renderHeartbeatBody(char* out, size_t cap, const char* mac, const char* firmwareVersion,
                            uint64_t uptimeMs, const HeartbeatReport& report) {

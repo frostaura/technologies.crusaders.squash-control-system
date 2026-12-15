@@ -483,8 +483,10 @@ public class DeviceGateProtocolCorpusTests
         // with D10 (one), and ten v3 responses (snapshot, unacknowledged, display expanded and out
         // of range, key_next, net, widest, play_remaining, hardware, lifeline-only). The roll-back
         // request and the OTA offer went with the remote update (device-api.md §7).
-        Assert.Equal(17, courtBox.GetProperty("case_count").GetProperty("requests").GetInt32());
-        Assert.Equal(35, courtBox.GetProperty("case_count").GetProperty("responses").GetInt32());
+        // 19 and 36 since switching a court from the console (§15): the lights_off_done request and
+        // the admin release cause, and the lights_off response.
+        Assert.Equal(19, courtBox.GetProperty("case_count").GetProperty("requests").GetInt32());
+        Assert.Equal(36, courtBox.GetProperty("case_count").GetProperty("responses").GetInt32());
     }
 
     /// <summary>

@@ -84,11 +84,13 @@ public static class DeviceEventEndpoints
     /// light the box itself withdrew, which measure nothing the member did (device-api.md §3, §9):
     /// the court is re-lit from the snapshot, so settling would refund minutes for time the member
     /// goes on playing, and the later real release would settle the same booking a second time.
+    /// And except for a console off (<c>admin</c>, §15.2): the club ended the game, the founder's
+    /// rule is that no minutes come back automatically, and a settlement is exactly such a return.
     /// </summary>
     private static async Task<string> SettleUnlessBoxsOwnAsync(
         BookingService bookings, Booking booking, LitWindow window, string? cause, CancellationToken ct)
     {
-        if (IsBoxsOwnRelease(cause)) return ActivationOutcome.Ok;
+        if (IsBoxsOwnRelease(cause) || ReleaseCause(cause) == RelayRestorePlan.AdminCause) return ActivationOutcome.Ok;
         // The charge's minutes, rounded down: the release may only move money the payer's way.
         var settled = await bookings.SettleReleaseAsync(booking, window.ChargeMinutes, window.End, Guid.Empty, ct);
         return settled.Code == ReleaseSettlement.NotApplicable.Code ? ActivationOutcome.Ok : settled.Code;

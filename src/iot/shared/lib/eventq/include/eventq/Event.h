@@ -129,8 +129,11 @@ inline constexpr size_t kMaxSubjectLen = 32U;
 /// with the writer after a firmware update.
 /// Why a court's lights went out (v3 release `cause`, device-api.md §9). None
 /// renders nothing — the server reads an absent cause as `member`, which is
-/// what every 2.x box's releases were.
-enum class Cause : uint8_t { None = 0U, Member, AutoOff, Cap, MegaReset, Reconcile };
+/// what every 2.x box's releases were. `Admin` (bridge 3.2.0, §15.2) is an
+/// admin's switch-off from the console: it excludes the booking from the
+/// snapshot like `member`, and is never counted against the member. New
+/// causes go at the END: the byte is persisted with every queued event.
+enum class Cause : uint8_t { None = 0U, Member, AutoOff, Cap, MegaReset, Reconcile, Admin };
 
 /// The wire word for a cause, "" for None.
 const char* causeName(Cause cause);

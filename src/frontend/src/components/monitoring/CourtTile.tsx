@@ -1,11 +1,11 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "../ui/button";
 import { CaretDown, CaretUp, Warning } from "../ui/icons";
 import { cn } from "../../lib/utils";
 import {
   COUNTDOWN_LABEL, EXPECTATION_WORD, LIGHTS_MISMATCH_WORDS, courtAnnouncement, courtExpectation, expectationMeaning,
-  healthLine, lightsLine, lightsMismatch, lightsSecondsLeft, nextLine, startedLine, type CountdownSource, type CourtExpectation,
+  healthLine, lightsLine, lightsMismatch, lightsSecondsLeft, nextLine, startedLine, warmUpLine, type CountdownSource, type CourtExpectation,
   DUPLICATE_BOXES_BOARDS, DUPLICATE_BOXES_HIDE, DUPLICATE_BOXES_OTHERS, DUPLICATE_BOXES_REVIEW, duplicateBoxesParts,
 } from "../../lib/monitoringCopy";
 import { type ControlBoardCourt } from "../../lib/adminApi";
@@ -45,6 +45,7 @@ import { type ControlBoardCourt } from "../../lib/adminApi";
  */
 const TONE_BY_STATE: Record<CourtExpectation, string> = {
   lit: "bg-success-soft text-success-strong",
+  warm_up: "bg-success-soft text-success-strong",
   due: "bg-info-soft text-info-strong",
   no_show: "bg-danger-soft text-danger-strong",
   free: "bg-bg-muted text-text-secondary",
@@ -93,7 +94,7 @@ function tileCountdown(court: ControlBoardCourt, now: number, generatedAt: strin
   return { left: lightsLeft, source: "lights", bookingApart: apart ? bookingLeft : null };
 }
 
-export function CourtTile({ court, now, timezone, graceMinutes, generatedAt }: {
+export function CourtTile({ court, now, timezone, graceMinutes, generatedAt, remote }: {
   court: ControlBoardCourt;
   /** One instant per paint, from the page's `useTicker`. Three tiles must not print two moments. */
   now: number;
@@ -102,6 +103,8 @@ export function CourtTile({ court, now, timezone, graceMinutes, generatedAt }: {
   graceMinutes: number | null;
   /** When the server computed this view: what `lights.seconds_remaining` is relative to. */
   generatedAt?: string | null;
+  /** The court's remote switch and its last command (`device-api.md` §15), drawn by the page. */
+  remote?: ReactNode;
 }) {
   const state = courtExpectation(court);
   const { left, source, bookingApart } = tileCountdown(court, now, generatedAt);
@@ -176,8 +179,9 @@ export function CourtTile({ court, now, timezone, graceMinutes, generatedAt }: {
         </p>
       )}
 
-      <p className="text-[calc(0.75rem*var(--board-scale,1))] text-text-secondary">
-        {expectationMeaning(state, graceMinutes)}
+      {/* A warm-up names the booking it is lit for (2026-12-09: it read FREE while lit). */}
+      <p className="text-[calc(0.75rem*var(--board-scale,1))] text-text-secondary" data-meaning={state}>
+        {(state === "warm_up" ? warmUpLine(court, timezone) : null) ?? expectationMeaning(state, graceMinutes)}
       </p>
 
       {/* R7 L7-2: the term beside its value only where the tile has room for both (a 14rem box —
@@ -214,6 +218,8 @@ export function CourtTile({ court, now, timezone, graceMinutes, generatedAt }: {
       {/* R3 A-11: more than one box set to this court — said, never silently resolved; folded to
           one line (R4 form factor, SPEC §3.11), because at 18 boxes the sentence was 30 lines. */}
       {duplicate && <DuplicateBoxes parts={duplicate} />}
+
+      {remote}
 
       {boxLine && (
         <p className="mt-auto border-t border-border pt-[calc(0.5rem*var(--board-scale,1))] text-[calc(0.75rem*var(--board-scale,1))] text-text-muted min-w-0 break-words">

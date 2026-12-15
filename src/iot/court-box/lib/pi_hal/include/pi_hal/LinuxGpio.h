@@ -43,7 +43,8 @@ public:
 private:
   bool request(uint8_t line, uint64_t flags, bool high);
 
-  int chipFd_;
+  /// Read only by the Linux ioctl paths; a host build off Linux compiles them out.
+  [[maybe_unused]] int chipFd_;
   int lineFd_[kMaxGpioLines];
 };
 

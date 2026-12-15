@@ -245,7 +245,7 @@ public sealed class DeviceV3CorpusTests
             { Wanted = keys.Count };
         }
 
-        var lifeline = new DeviceLifeline(Obj(root, "key_next"), Obj(root, "net"));
+        var lifeline = new DeviceLifeline(Obj(root, "key_next"), Obj(root, "net")) { LightsOff = Strings(root, "lights_off") };
         var body = DeviceHeartbeatBudget.Fit(
             codes => DeviceEndpoints.CourtBoxView(device, root.GetProperty("tenant_slug").GetString()!, s,
                 new CourtBoxLists(Strings(root, "roster")!, Strings(root, "relays"), codes) { Courts = Strings(root, "courts"), Lifeline = lifeline },
@@ -262,6 +262,7 @@ public sealed class DeviceV3CorpusTests
     [InlineData("v3-heartbeat-response-display-expanded")]
     [InlineData("v3-heartbeat-response-key-next")]
     [InlineData("v3-heartbeat-response-net")]
+    [InlineData("v3-heartbeat-response-lights-off")]
     public void A_v3_heartbeat_vector_is_what_the_server_serialises(string id)
     {
         var c = V3Responses("heartbeat").Single(v => v.GetProperty("id").GetString() == id);
@@ -335,6 +336,53 @@ public sealed class DeviceV3CorpusTests
             extraKeys: DeviceHeartbeatBudget.CourtBoxV3KeyCap - fitted));
     }
 
+    /// <summary>
+    /// §15.2: <c>lights_off</c> is lifeline class. At its widest — four elements, every ref full —
+    /// beside the widest v3 body it still fits 4096 with all 64 keys (4091 bytes); squeezed by a
+    /// budget with no room for it, the server sheds member-code keys and never the off; and the
+    /// lifeline-only body still carries it.
+    /// </summary>
+    [Fact]
+    public void Lights_off_at_its_widest_sheds_member_code_keys_never_itself()
+    {
+        var c = V3Responses("heartbeat").Single(v => v.GetProperty("id").GetString() == "v3-heartbeat-response-widest");
+        using var doc = JsonDocument.Parse(Text(c));
+        var root = doc.RootElement;
+        var device = BoxOf(root);
+        var s = ViewOf(root);
+        // The vector's keys plus lower-priority ones to the full 64-key ring, as the widest test offers them.
+        var keys = Strings(root, "code_keys")!;
+        keys.AddRange(Enumerable.Range(0, DeviceHeartbeatBudget.CourtBoxV3KeyCap - keys.Count)
+            .Select(i => MemberCodeWire.KeyElement(MemberCodeMath.RefText(0x50000 + i), 1, new byte[12])));
+        var sync = new MemberCodeSync(root.GetProperty("code_step").GetInt64(), root.GetProperty("code_step_ms").GetInt32(), Strings(root, "code_days")!, keys)
+        { Wanted = keys.Count };
+        string[] widest = ["ffffffff|3|ffffffff", "fffffffe|3|ffffffff", "fffffffd|3|ffffffff", "fffffffc|3|ffffffff"];
+        var plain = new DeviceLifeline(Obj(root, "key_next"), Obj(root, "net"));
+        var lifeline = plain with { LightsOff = widest };
+
+        Dictionary<string, object?> FitWith(DeviceLifeline l, int max) => DeviceHeartbeatBudget.Fit(
+            codes => DeviceEndpoints.CourtBoxView(device, root.GetProperty("tenant_slug").GetString()!, s,
+                new CourtBoxLists(Strings(root, "roster")!, null, codes) { Courts = Strings(root, "courts"), Lifeline = l },
+                DateTimeOffset.UnixEpoch),
+            sync, max, l, () => throw new InvalidOperationException("must fit"), lifelineTurn: true);
+
+        var without = FitWith(plain, DeviceHeartbeatBudget.CourtBoxV3);
+        var body = FitWith(lifeline, DeviceHeartbeatBudget.CourtBoxV3);
+        Assert.True(DeviceHeartbeatBudget.SizeOf(body) <= DeviceHeartbeatBudget.CourtBoxV3);
+        Assert.Equal(widest, (IReadOnlyList<string>)body["lights_off"]!);
+        Assert.Equal("lights_off", body.Keys.Last());
+        Assert.Equal(DeviceHeartbeatBudget.CourtBoxV3KeyCap, ((IReadOnlyList<string>)body["code_keys"]!).Count);
+
+        // A budget with exactly no room for it: keys go, the off stays.
+        var squeezed = FitWith(lifeline, DeviceHeartbeatBudget.SizeOf(without));
+        Assert.Equal(widest, (IReadOnlyList<string>)squeezed["lights_off"]!);
+        Assert.True(((IReadOnlyList<string>)squeezed["code_keys"]!).Count < ((IReadOnlyList<string>)without["code_keys"]!).Count,
+            "lights_off must cost member-code keys, never itself");
+
+        var only = DeviceHeartbeatBudget.LifelineOnly("t", "slug", device, 60, lifeline);
+        Assert.Equal(widest, (IReadOnlyList<string>)only["lights_off"]!);
+    }
+
     /// <summary>The lifeline-only body (§11.1) is the server's, byte for byte — and Fit sends it only on the lifeline's turn of an over-budget body.</summary>
     [Fact]
     public void The_lifeline_only_vector_is_the_servers_and_alternates_only_when_nothing_else_fits()
@@ -374,7 +422,7 @@ public sealed class DeviceV3CorpusTests
             "v3-heartbeat-response-snapshot", "v3-heartbeat-response-unacknowledged", "v3-heartbeat-response-display-expanded",
             "v3-heartbeat-response-display-out-of-range", "v3-heartbeat-response-key-next",
             "v3-heartbeat-response-net", "v3-heartbeat-response-widest", "v3-activate-response-play-remaining",
-            "v3-heartbeat-response-hardware", "v3-heartbeat-response-lifeline-only",
+            "v3-heartbeat-response-hardware", "v3-heartbeat-response-lifeline-only", "v3-heartbeat-response-lights-off",
         };
         var v3 = Http.GetProperty("responses").EnumerateArray().Select(c => c.GetProperty("id").GetString()!)
             .Where(id => id.StartsWith("v3-", StringComparison.Ordinal)).Order();
@@ -394,13 +442,19 @@ public sealed class DeviceV3CorpusTests
             if (c.GetProperty("path_and_query").GetString() == "/api/v1/device/events")
             {
                 var batch = JsonSerializer.Deserialize<DeviceEventBatch>(bytes, web)!;
-                Assert.Equal("mega_reset", Assert.Single(batch.Events!).Cause);
+                var cause = c.GetProperty("id").GetString()!.EndsWith("-admin", StringComparison.Ordinal) ? RelayRestorePlan.AdminCause : "mega_reset";
+                Assert.Equal(cause, Assert.Single(batch.Events!).Cause);
                 executed++;
                 continue;
             }
             var req = JsonSerializer.Deserialize<HeartbeatRequest>(bytes, web)!;
             Assert.NotNull(req.Caps);
             if (req.Diag.ValueKind == JsonValueKind.Object) Assert.NotEmpty(DeviceTelemetry.ReadDiag(req.Diag));
+            if (c.GetProperty("id").GetString() == "v3-heartbeat-request-lights-off-done")
+            {
+                Assert.Equal(["5d1c0a7e|off", "a07b3c11|dark", "c3e9f0b2|stale"], req.LightsOffDone!.Select(e => e!).ToArray());
+                Assert.Contains(DeviceCaps.Rc1, req.Caps);
+            }
             executed++;
         }
         Assert.True(executed >= 9, $"only {executed} v3 request vectors bound");
