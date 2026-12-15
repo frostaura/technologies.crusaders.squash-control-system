@@ -75,7 +75,7 @@ export function fold(s: string): string {
     .replace(/[“”]/g, '"')
     .replace(/…/g, "...")
     .replace(/[–—]/g, "-")
-    .replace(/ | /g, " ")
+    .replace(/\u00A0|\u202F/g, " ")
     .replace(/\\'/g, "'")
     .replace(/\s+/g, " ");
 }
@@ -130,7 +130,9 @@ export function prepareCorpus(files: string[]): Corpus {
   const templates: RegExp[] = [];
   // File by file: one stray backtick must not invert the pairing of every file after it.
   for (const raw of files) {
-    const joined = raw.replace(/["'`]\s*\+\s*["'`]/g, "");
+    // Only a piece closed and opened by the SAME mark is one string continued: joining a template to
+    // a "…" string would leave a backtick unpaired and invert every template after it in the file.
+    const joined = raw.replace(/(["'`])\s*\+\s*\1/g, "");
     texts.push(fold(joined));
     // Comments are prose, and their `code marks` would pair with a template's backtick.
     const code = fold(joined.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|\s)\/\/[^\n]*/g, "$1"));
@@ -184,7 +186,7 @@ function readTemplate(src: string, start: number): [string, number] {
 export function quoteInCorpus(quote: string, corpus: Corpus): boolean {
   const q = fold(quote).trim();
   if (corpus.text.includes(q)) return true;
-  const sentences = q.split(/(?<=[.!?:])\s+(?=[A-Z…])/).map((x) => x.trim()).filter(Boolean);
+  const sentences = q.split(/(?<=[.!?])\s+(?=[A-Z…])/).map((x) => x.trim()).filter(Boolean);
   return sentences.every((s) => quoteFound(s, corpus.text) || corpus.templates.some((t) => t.test(s)));
 }
 

@@ -64,7 +64,18 @@ async function serveDemo(page: Page, own: ApiRoute[], base: ApiRoute[]): Promise
     const line = `${response.status()} ${response.request().method()} ${url.pathname}`;
     if (response.status() >= 400 && !MEANT.some((m) => m.test(line))) recorded.failures.push(line);
   });
+  page.on("pageerror", (error) => { recorded.failures.push(`page error: ${error.message}`); });
   await serveApi(page, routes);
+  // Registered after `serveApi`, so Playwright asks these first: a read whose answer depends on
+  // its query string (the members list by status, the ledger by member). Anything else falls
+  // through to the strict table.
+  for (const q of demo.queryRoutes()) {
+    await page.route(`**${q.path}**`, async (r) => {
+      const url = new URL(r.request().url());
+      if (r.request().method() !== "GET" || url.pathname !== q.path) return r.fallback();
+      await r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(q.answer(url.searchParams)) });
+    });
+  }
   return recorded;
 }
 
@@ -72,10 +83,8 @@ async function serveDemo(page: Page, own: ApiRoute[], base: ApiRoute[]): Promise
 async function settle(page: Page, recorded: Recorded, options: { allowEmpty?: boolean } = {}) {
   await page.evaluate(() => document.fonts.ready.then(() => null));
   const unsettled = (allowEmpty: boolean) => page.evaluate((allowEmpty) => {
-    const visible = (el: Element) => {
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
-    };
+    // A button's working layer is always in the DOM, faded to opacity 0 at rest.
+    const visible = (el: Element) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
     const describe = (what: string) => (el: Element) =>
       `${what}: <${el.tagName.toLowerCase()}> "${(el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 120)}"`;
     const pick = (selector: string, what: string, needVisible = true) =>
@@ -88,7 +97,7 @@ async function settle(page: Page, recorded: Recorded, options: { allowEmpty?: bo
       ...(allowEmpty ? [] : pick('main [data-state-block="empty"]', "empty")),
     ];
   }, allowEmpty);
-  await expect.poll(async () => [...recorded.failures.map((f) => `unanswered: ${f}`), ...await unsettled(Boolean(options.allowEmpty))], { timeout: 15_000, message: "the screen settled" }).toEqual([]);
+  await expect.poll(async () => [...recorded.failures, ...await unsettled(Boolean(options.allowEmpty))], { timeout: 15_000, message: "the screen settled" }).toEqual([]);
   // Late layout (a lazy chart, a scroll-into-view) lands, and images decode.
   await page.waitForTimeout(500);
   await page.evaluate(async () => {
@@ -112,6 +121,16 @@ async function capture(page: Page, shot: Shot, recorded: Recorded, options: { al
   await page.screenshot({ path: resolve(OUT, `${shot.key}.png`), animations: "disabled", caret: "hide" });
 }
 
+/**
+ * The dev server's sign-in card carries a "Dev shortcuts" block that a production build drops
+ * (`import.meta.env.DEV`). The academy shows the product, so the block is hidden for the shot.
+ */
+async function hideDevShortcut(page: Page) {
+  const block = page.locator("div", { has: page.locator("> p", { hasText: /^Dev shortcuts$/ }) });
+  await expect(block).toHaveCount(1);
+  await block.evaluate((el) => { (el as HTMLElement).style.display = "none"; });
+}
+
 type Plan = {
   signedIn: boolean;
   routes: ApiRoute[];
@@ -129,6 +148,7 @@ const PLANS: Record<string, Plan> = {
     go: async (page) => {
       await page.goto("/login");
       await expect(page.getByRole("button", { name: /sign in/i }).first()).toBeVisible();
+      await hideDevShortcut(page);
     },
   },
   "m-register": {

@@ -452,20 +452,20 @@ function thandiDetail() {
     tariff: { ...memberTariff(), package_discount_bps: 1000, discount_group_id: GROUP.league.id, peak_priority: true },
     balance_minutes: 420, held_minutes: 0, owed_back_minutes: 0, held_until: null, held_parts: [], passkey_count: 1,
     fingerprints: { count: 1, enrolments: [{ template_id: "t1", finger_label: "Right index", enrolled_at: "2025-02-12T09:30:00Z" }] },
-    next_bookings: [
-      { booking_id: "tb-1", court_id: court(3).id, court_name: "Court 3", starts_at: clubAt(2, 17, 30), ends_at: clubAt(2, 18, 15), status: "booked" },
-    ],
+    next_bookings: [memberBooking(1, 2, 17, 30, 3, "booked"), memberBooking(2, 5, 7, 0, 1, "booked")],
     counts_30d: { bookings: 11, no_shows: 0, sessions_played: 10 },
   };
 }
 
-const memberBooking = (i: number, days: number, hh: number, mm: number, courtNo: number, status: string, extra: Row = {}): Row => ({
+function memberBooking(i: number, days: number, hh: number, mm: number, courtNo: number, status: string, extra: Row = {}): Row {
+  return {
   booking_id: `tb-${i}`, court_id: court(courtNo).id, court_name: `Court ${courtNo}`, starts_at: clubAt(days, hh, mm),
   ends_at: clubAt(days, hh, mm + 45), sold_ends_at: clubAt(days, hh, mm + 45), status, charged_minutes: 45, cost_minutes: 45,
   checked_in_at: status === "completed" ? clubAt(days, hh, mm + 2) : null, cancelled_at: null,
   booked_by: { user_id: PEOPLE.thandi.user_id, name: PEOPLE.thandi.name, is_self: true }, role: "organiser",
   organiser: { user_id: PEOPLE.thandi.user_id, name: PEOPLE.thandi.name, is_self: true }, ...extra,
-});
+  };
+}
 
 const ADMIN_PROFILE = {
   user_id: ADMIN, email: "karen.jacobs@example.com", is_admin: true, tenant_slug: "crusaders", full_name: "Karen Jacobs",
@@ -733,6 +733,16 @@ const HOOKS = [
 
 const MEMBER_BASE = `/api/v1/admin/members/${FOCUS_MEMBER}`;
 
+/** Two games the no-show sweep could not settle: nobody checked in, and the member says they played. */
+function unsettled() {
+  const row = (i: number, who: Person, days: number, hh: number, courtNo: number) => ({
+    booking_id: `ub000000-0000-4000-8000-00000000000${i}`, court_id: court(courtNo).id, court_name: `Court ${courtNo}`,
+    starts_at: clubAt(days, hh), ends_at: clubAt(days, hh, 45), charged_minutes: 45, member: pub(who), payer: null,
+  });
+  return { total: 2, lookback_days: 30, timezone: ZONE, next_cursor: null,
+    items: [row(1, PEOPLE.liam, -1, 7, 3), row(2, PEOPLE.yusuf, -4, 19, 2)] };
+}
+
 /** Every read the admin console makes, answered. */
 export function adminRoutes(): ApiRoute[] {
   const adminSession = { ...SESSION_ADMIN };
@@ -747,6 +757,8 @@ export function adminRoutes(): ApiRoute[] {
     { path: "/api/v1/me/door", body: { doors: true, doors_shut: "none" } },
     { path: "/api/v1/me/play/celebrations", body: { timezone: ZONE, items: [] } },
 
+    { path: "/api/v1/admin/mode", body: { mode: "live", club_name: "Crusaders Squash Club", demo: null } },
+    { path: "/api/v1/admin/bookings/unsettled", body: unsettled() },
     { path: "/api/v1/admin/members/", body: MEMBERS },
     { path: MEMBER_BASE, body: thandiDetail() },
     { path: `${MEMBER_BASE}/play`, body: { ...adminMemberPlay(), sessions_attended: 64, minutes_this_month: 450, minutes_all_time: 3120,
@@ -783,4 +795,23 @@ export function adminRoutes(): ApiRoute[] {
   ];
 }
 
-export { THANDI_ENTRIES };
+/**
+ * Reads whose answer depends on the query string, which `serveApi`'s prefix table cannot see:
+ * the members list by `status`, and the ledger by `userId`.
+ */
+export function queryRoutes(): { path: string; answer: (q: URLSearchParams) => unknown }[] {
+  return [
+    {
+      path: "/api/v1/admin/members/",
+      answer: (q) => (q.get("status") ? MEMBERS.filter((m) => String(m.status).toLowerCase() === q.get("status")!.toLowerCase()) : MEMBERS),
+    },
+    {
+      path: "/api/v1/admin/ledger/",
+      answer: (q) => {
+        const who = q.get("userId");
+        if (who === PEOPLE.thandi.user_id) return THANDI_ENTRIES;
+        return who ? ADMIN_LEDGER.filter((r) => r.subjectUserId === who) : ADMIN_LEDGER;
+      },
+    },
+  ];
+}

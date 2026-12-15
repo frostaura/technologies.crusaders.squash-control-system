@@ -42,6 +42,7 @@ describe("every quoted word is real", () => {
     `export const A = "Please add a photo of yourself — the club uses it, "\n  + "so it can’t be sent without one.";`,
     "// a comment with a stray ` backtick\nconst free = (b: string) => `Cancelling now is free — every minute goes back to ${b ? `${b}'s` : \"your\"} balance.`;",
     "<p>{n} minutes added to your wallet.</p>",
+    "const a = `Hello ${x}. ` + \"As an admin you see it.\";\nconst b = (n: number) => `${n} slots can't be booked and are left out.`;",
   ]);
   const check = (q: string) => missingQuotes([flow({ steps: [{ text: `See **"${q}"**.`, items: [] }] })], corpus, NONE);
 
@@ -56,7 +57,11 @@ describe("every quoted word is real", () => {
 
   it("accepts a template whose last value is empty", () => {
     const c = prepareCorpus(["const t = (x: string, y: string) => `Peak hours are kept for ${x}${y}`;"]);
-    expect(missingQuotes([flow({ whatYouLearn: `**\"Peak hours are kept for members\"**` })], c, NONE)).toEqual([]);
+    expect(missingQuotes([flow({ whatYouLearn: '**"Peak hours are kept for members"**' })], c, NONE)).toEqual([]);
+  });
+
+  it("keeps pairing templates after a template joined to a plain string", () => {
+    expect(check("2 slots can't be booked and are left out.")).toEqual([]);
   });
 
   it("refuses words the app does not say", () => {

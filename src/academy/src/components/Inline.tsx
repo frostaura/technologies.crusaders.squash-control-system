@@ -13,7 +13,7 @@ export function Inline({ text, links = true }: { text: string; links?: boolean }
   return <>{render(text, links)}</>;
 }
 
-export function render(text: string, links = true): ReactNode[] {
+function render(text: string, links = true): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let i = 0;

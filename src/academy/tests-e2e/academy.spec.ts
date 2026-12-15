@@ -51,7 +51,7 @@ test("the step is the address: Back walks the steps", async ({ page }) => {
   await expect(page.locator('li[aria-current="step"]')).toContainText(/./);
   await expect(page.getByText(/Step\s*2\s*of/)).toBeVisible();
   await page.getByRole("button", { name: "Previous" }).click();
-  await expect(page).toHaveURL(new RegExp(`#/flow/${firstAdmin}/step/1$`));
+  await expect(page).toHaveURL(new RegExp(`#/flow/${firstAdmin}$`));
   await page.goBack();
   await expect(page).toHaveURL(new RegExp(`#/flow/${firstAdmin}/step/2$`));
 });

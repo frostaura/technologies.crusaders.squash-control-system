@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { Card, FlowId, LevelChip, Tick, buttonOutline, buttonPrimary } from "../components/bits";
 import { Inline } from "../components/Inline";
-import { ShotFrame, addressIn } from "../components/ShotFrame";
+import { ShotFrame } from "../components/ShotFrame";
+import { addressIn } from "../lib/address";
 import type { Flow } from "../content/types";
 import { content, learningPath, nextInPath, previousInPath, PATH_META } from "../lib/content";
 import { go, href } from "../lib/router";
