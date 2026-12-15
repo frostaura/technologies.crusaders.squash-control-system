@@ -1,6 +1,6 @@
 ---
 name: technologies-crusaders-squash-control-system-decisions-academy
-description: "The Crusaders Academy (2026-12-15): Players + Administrators paths from docs/academy, captured screens, Pages on push to main; parity with the product enforced by the build (every route taught, every quote in source). Pages source set to GitHub Actions by Dean (2026-12-15)."
+description: "The Crusaders Academy (2026-12-15): Players + Administrators paths from docs/academy, captured screens, Pages on push to main; parity with the product enforced by the build (every route taught, every quote in source). Live on GitHub Pages since 2026-12-15 (PR #21)."
 type: decision
 last_verified: 2026-12-15
 ---
@@ -43,8 +43,12 @@ with the product, as the default way the project is maintained.** Hence:
   but to its own files.
 
 **Not done / open.**
-- **GitHub Pages: source set to GitHub Actions by Dean on 2026-12-15** (an agent session cannot
-  reach the Pages settings API through its proxy). Not re-inspected from here for the same reason;
-  the first push to `main` after this lands is the first publish — check its `deploy` job.
+- **Live since 2026-12-15.** Dean set Pages' source to GitHub Actions; PR #21 merged as `6f9a2f5`,
+  and its Academy run (49466606289) passed build-and-test and the Pages deploy; the site answered
+  HTTP 200 at the address above. Every later push to `main` touching the academy or the frontend
+  republishes it.
+- **GitGuardian incident 37038413 is a false positive** (a made-up demo device key, replaced by
+  `cmk_academy_demo_key` before merge but still in branch history). It needs marking as such in
+  the GitGuardian dashboard by someone with access.
 - No PDF, no live console, no per-step pictures (Endgame has all three); add them only if the
   product's capability count grows to need them.
